@@ -1,5 +1,10 @@
 # 00 — Overview: Idea, Scope, Stack, Architecture
 
+> **Implementation status:** The core ingestion, local retrieval, multi-agent chat, conversation history, SSE
+> progress, citations, and graph/timeline answer views are implemented. For the current chat contract and
+> remaining exclusions, use [`10_MULTI_AGENT_SPEC.md`](10_MULTI_AGENT_SPEC.md); it supersedes older chat
+> descriptions in `04`–`06` until those pages are fully reconciled.
+
 ## 1. The idea
 
 A **chat assistant for technology news** that answers questions using a **knowledge graph** built
@@ -20,8 +25,8 @@ returns similar paragraphs but cannot connect facts across documents.
 
 ### What this is NOT
 - Not an Atlas clone (no publishing, canvas, books, tags, voices, RSS, topic pipelines or topic summaries).
-- Not a web-search chatbot. Knowledge comes from the ingested corpus (+ cached Wikipedia/Wikidata
-  background), and the bot says clearly when something is not in its knowledge base.
+- Not a web-search chatbot. Chat answers use the local ingested corpus. Wikidata is used only during
+  ingestion enrichment; there is no Wikipedia/web query tool in the v1 chat workflow.
 
 ---
 
@@ -33,20 +38,20 @@ returns similar paragraphs but cannot connect facts across documents.
 | Text cleaning, metadata extraction, chunking, embeddings, dedup | `03_INGESTION.md` §4 |
 | Knowledge graph with nodes, edges, weights/confidence | `02_DATA_MODEL.md`, `03_INGESTION.md` §4.9–§7 |
 | Community detection / clusters | `03_INGESTION.md` §8 |
-| Agent: understand intent | `05` node `classify` |
-| Agent: search knowledge graph | `04` §5–§6 tools |
-| Agent: retrieve relevant chunks | `04` §7–§9 |
-| Agent: multi-hop reasoning | `04` §6 `path_search`, `05` research agent |
-| Agent: hidden chain-of-thought | `05` §12 |
-| Agent: grounded final answer | `05` report + verifier |
-| Pipeline step 1: intent classifier | `05` node `classify` |
-| Pipeline step 2: graph-aware retrieval | `04` tools used by `simple_retrieve` / `research` |
-| Pipeline step 3: context selection | `04` §9 (rerank + budget) |
-| Pipeline step 4: RAG summarization | `05` nodes `summarize` (simple) / research finalize (complex) |
-| Pipeline step 5: final synthesis | `05` nodes `simple_answer` / `report` |
+| Agent: understand intent | `10` Agent 0 (Intent & Rewrite) |
+| Agent: search knowledge graph | `10` tools `graph_search`, `path_search`, `community_search` |
+| Agent: retrieve relevant chunks | `10` `hybrid_search` (dense + sparse + local rerank/MMR) |
+| Agent: multi-hop reasoning | `10` `path_search` + per-hop evidence check |
+| Agent: private internal analysis | Structured agent outputs; never expose hidden reasoning |
+| Agent: grounded final answer | `10` Writer + citation verifier |
+| Pipeline step 1: intent classifier | `10` Agent 0 |
+| Pipeline step 2: graph-aware retrieval | `10` retrieval tools |
+| Pipeline step 3: context selection | `10` local reranker + MMR + evidence budget |
+| Pipeline step 4: RAG summarization | `10` simple summarizer / researcher finalization |
+| Pipeline step 5: final synthesis | `10` Writer |
 | Optional: tool calling | Research agent tools (`05` §8) |
-| Optional: multi-agent | Planner, research ×N, review, timeline, report, verifier (+ subgraph builder, code) |
-| Optional: memory | `05` §4 (summaries + rewrite) |
+| Optional: multi-agent | `10` Planner, parallel Graph/Document/Timeline researchers, Skeptic, Reviewer, Writer |
+| Optional: memory | Conversation `messages.summary` + intent rewrite in `10` |
 | Query engine: direct QA (node similarity → graph walk → context → synthesis) | simple path |
 | Query engine: multi-hop | `path_search` |
 | Graph visualization: force-directed, communities, edges | `06` `/graph` page |

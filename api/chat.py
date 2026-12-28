@@ -1,0 +1,185 @@
+import asyncio
+import json
+import logging
+from queue import Empty, Queue
+import re
+from threading import Event, Thread
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from api.agents.runner import QueryResponse, run_query
+from api.agents.context import CancelledRequest
+from api.db import read_connection, write_transaction
+from api.llm.usage import usage_scope
+from api.agents.limits import MAX_QUESTION_CHARS
+from api.agents.nodes.persist import create_conversation_and_user_message
+
+
+logger = logging.getLogger(__name__)
+
+
+class QueryRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
+    conversation_id: str | None = None
+    mode: str = "agentic"
+
+    @field_validator("question")
+    @classmethod
+    def clean_question(cls, value):
+        value = value.strip()
+        if not value or len(value) > MAX_QUESTION_CHARS:
+            raise ValueError("Question must be 1 to 1000 characters.")
+        return value
+
+    @field_validator("conversation_id")
+    @classmethod
+    def validate_conversation_id(cls, value):
+        if value is not None:
+            try:
+                UUID(value)
+            except ValueError as error:
+                raise ValueError("conversation_id must be a UUID.") from error
+        return value
+
+    @field_validator("mode")
+    @classmethod
+    def validate_mode(cls, value):
+        if value != "agentic":
+            raise ValueError("Only agentic mode is supported.")
+        return value
+
+
+def build_chat_router(database_path, runner_factory=None):
+    router = APIRouter()
+    runner = runner_factory or run_query
+
+    @router.post("/api/query", response_model=QueryResponse)
+    def query(body: QueryRequest, request: Request):
+        conversation_id = body.conversation_id
+        if conversation_id:
+            with read_connection(database_path) as connection:
+                connection.execute("BEGIN")
+                exists = connection.execute("SELECT 1 FROM conversations WHERE id=?", (conversation_id,)).fetchone()
+            if exists is None:
+                raise HTTPException(status_code=404, detail="Conversation not found.")
+        events = []
+        try:
+            response = runner({"database_path": database_path,
+                               "ingestion_worker": request.app.state.ingestion_worker,
+                               "ranking_models": getattr(request.app.state, "ranking_models", None)}, body,
+                              lambda name, data: events.append((name, data)))
+            return response
+        except LookupError:
+            raise HTTPException(status_code=404, detail="Conversation not found.") from None
+        except Exception:
+            logger.exception("Chat query failed.")
+            raise HTTPException(status_code=500, detail="Query failed.") from None
+
+    @router.post("/api/query/stream")
+    async def query_stream(body: QueryRequest, request: Request):
+        if body.conversation_id:
+            with read_connection(database_path) as connection:
+                connection.execute("BEGIN")
+                exists = connection.execute("SELECT 1 FROM conversations WHERE id=?", (body.conversation_id,)).fetchone()
+            if exists is None:
+                raise HTTPException(status_code=404, detail="Conversation not found.")
+        messages: Queue = Queue()
+        cancelled = Event()
+
+        def emit(name, data):
+            messages.put((name, data))
+
+        def work():
+            try:
+                runner({"database_path": database_path,
+                    "ingestion_worker": request.app.state.ingestion_worker,
+                    "ranking_models": getattr(request.app.state, "ranking_models", None)}, body, emit, cancelled)
+            except CancelledRequest:
+                emit("error", {"code": "CANCELLED", "message": "Request cancelled.", "partial": False})
+            except Exception:
+                logger.exception("Streaming chat query failed.")
+                emit("error", {"code": "INTERNAL", "message": "Query failed.", "partial": False})
+            finally:
+                messages.put(None)
+
+        thread = Thread(target=work, daemon=True)
+        thread.start()
+
+        async def events():
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        cancelled.set()
+                    try:
+                        item = await asyncio.to_thread(messages.get, True, 15)
+                    except Empty:
+                        yield ": ping\n\n"
+                        continue
+                    if item is None:
+                        break
+                    name, data = item
+                    yield f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False, default=str)}\n\n"
+            finally:
+                cancelled.set()
+
+        return StreamingResponse(events(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    @router.get("/api/conversations")
+    def conversations(database_limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0),
+                      request: Request = None):
+        with read_connection(database_path) as connection:
+            connection.execute("BEGIN")
+            total = connection.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
+            rows = connection.execute(
+                "SELECT c.id,c.title,c.created_at,MAX(m.created_at) AS last_message_at,COUNT(m.id) AS message_count "
+                "FROM conversations c LEFT JOIN messages m ON m.conversation_id=c.id "
+                "GROUP BY c.id ORDER BY COALESCE(last_message_at,c.created_at) DESC LIMIT ? OFFSET ?",
+                (database_limit, offset),
+            ).fetchall()
+            items = []
+            for row in rows:
+                last = connection.execute("SELECT summary FROM messages WHERE conversation_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1",
+                                          (row["id"],)).fetchone()
+                items.append({**dict(row), "last_summary": last["summary"] if last else None})
+        return {"items": items, "total": total}
+
+    @router.get("/api/conversations/{conversation_id}")
+    def get_conversation(conversation_id: str):
+        try:
+            UUID(conversation_id)
+        except ValueError:
+            raise HTTPException(status_code=404, detail="Conversation not found.") from None
+        with read_connection(database_path) as connection:
+            connection.execute("BEGIN")
+            conversation = connection.execute("SELECT id,title FROM conversations WHERE id=?", (conversation_id,)).fetchone()
+            if conversation is None:
+                raise HTTPException(status_code=404, detail="Conversation not found.")
+            rows = connection.execute(
+                "SELECT id,role,content,summary,metadata,created_at FROM messages WHERE conversation_id=? ORDER BY created_at,rowid",
+                (conversation_id,),
+            ).fetchall()
+        messages = []
+        for row in rows:
+            item = dict(row)
+            try:
+                item["metadata"] = json.loads(item["metadata"]) if item["metadata"] else None
+            except (TypeError, ValueError):
+                item["metadata"] = None
+            messages.append(item)
+        return {"id": conversation["id"], "title": conversation["title"], "messages": messages}
+
+    @router.delete("/api/conversations/{conversation_id}", status_code=204)
+    def delete_conversation(conversation_id: str):
+        with write_transaction(database_path) as connection:
+            cursor = connection.execute("DELETE FROM conversations WHERE id=?", (conversation_id,))
+            if cursor.rowcount == 0:
+                raise HTTPException(status_code=404, detail="Conversation not found.")
+        return Response(status_code=204)
+
+    return router

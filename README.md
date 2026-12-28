@@ -1,9 +1,9 @@
 # Tech News GraphRAG
 
-An in-progress Agentic GraphRAG application covering the global AI chip supply
-chain and Malaysia's semiconductor and AI ecosystem. Document ingestion, local
-search endpoints, and a graph dashboard are implemented; the conversational
-retrieval workflow and agent remain planned.
+An Agentic GraphRAG application covering the global AI chip supply chain and
+Malaysia's semiconductor and AI ecosystem. The repository includes document
+ingestion, dense+sparse retrieval, a local knowledge graph, and a streaming chat
+workflow with specialist research agents for complex questions.
 
 ## Current Implementation
 
@@ -14,13 +14,15 @@ indexing dense and sparse chunk vectors in local Qdrant, and persisting article
 summaries, extracted entities, relationships, and eligible events in SQLite. A
 graph rebuild updates PageRank and seeded Leiden community assignments after each
 completed article. The dashboard can upload and inspect documents, display the
-stored graph and event timeline, and search derived records.
+stored graph and event timeline, and search derived records. Chat uses a simple
+retrieval path for focused questions and a LangGraph multi-agent path for complex
+questions, with graph/document/timeline research, a Skeptic, Reviewer, citations,
+and persisted conversation history.
 
-This is an ingestion and search prototype, not a finished GraphRAG application.
-Chunk and derived-record search are available, but a conversational query API,
-chatbot, agent, and MCP are not implemented. Derived search indexes article
-summaries and extractive entity, event, and community records. No licensed dataset
-or seed workflow is supplied, and there is no replace document endpoint.
+This remains an assessment prototype. Derived search indexes article summaries and
+extractive entity, event, and community records. No licensed 20–30 document seed
+dataset or seed workflow is supplied, MCP is not implemented, settings management
+is not implemented, and there is no replace-document endpoint.
 
 - [api/schema.sql](api/schema.sql)
 - [api/config.py](api/config.py)
@@ -77,10 +79,11 @@ network/model operations. This is a single-process coordination mechanism.
 | Ingestion | Single background worker, text preparation, deduplication, chunking, article summaries, indexing and graph persistence implemented |
 | Wikidata enrichment | Independent background worker; queued entity lookups do not block document ingestion |
 | Graph | SQLite evidence, conservative event persistence, PageRank, Leiden communities and extractive graph summaries implemented |
-| Dashboard and local API | Health, upload, document details, timeline, graph reads and search implemented; chat, history and settings backend unavailable |
-| Conversational retrieval, agent and MCP | Planned, not implemented |
+| Dashboard and local API | Health, upload, document details, timeline, graph reads/search, streaming chat and conversation history implemented; settings backend unavailable |
+| Conversational retrieval and agent | Implemented: simple path plus LangGraph specialist research for complex questions, citations, Skeptic/Reviewer, mock mode |
+| MCP | Planned, not implemented |
 | Dataset and seed workflow | Not assembled or implemented |
-| Packaging | Docker Compose and Windows launcher implemented; root npm entry points planned |
+| Packaging | Docker Compose and Windows launcher implemented; root-level `npm install` / `npm run dev` assessment flow remains planned |
 
 ## Docker On Windows
 
@@ -340,11 +343,12 @@ python -m uvicorn api.main:app --host 127.0.0.1 --port 8000 --env-file .env
 Restart the API after changing `.env`. On first database initialization, a
 nonempty `OPENAI_API_KEY` selects OpenAI and uses `gpt-4o-mini` for both model
 roles by default. An existing database retains its saved provider and model settings;
-adding a key does not switch an existing `mock` configuration. Settings management
-and the query API are not implemented, so this alone does not enable chat. The key
-is not stored in SQLite. LLM calls can incur charges and send request content to
-the provider when documents are processed. Starting the API alone does not make
-an OpenAI call unless documents are pending.
+adding a key does not switch an existing `mock` configuration. The query API is
+implemented; settings management is not, so provider/model changes require a fresh
+database initialization or a direct local settings update. The key is not stored in
+SQLite. LLM calls can incur charges and send request content to the provider during
+document processing and chat answers. Starting the API alone does not make an OpenAI
+call unless documents are pending or a user submits a question.
 
 The default API address is `http://localhost:8000`; set `NEXT_PUBLIC_API_URL` before
 starting the frontend to use a different local API. The root `npm install` and

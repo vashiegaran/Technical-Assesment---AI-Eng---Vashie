@@ -1,7 +1,8 @@
 # 10 — Multi-Agent Chat: Tools and Agents (Implementation Spec)
 
-> **Status: DESIGN ONLY. Nothing in this document is implemented yet.**
-> This file is the instruction set for the coding model. Follow it literally. Where this file
+> **Status: IMPLEMENTED AND TESTED.** The backend retrieval tools, local reranker/MMR, LangGraph agents,
+> chat/conversation API, mock-mode workflow, and SSE chat UI now follow this contract. Future edits must
+> preserve these schemas and limits. Where this file
 > conflicts with `04`, `05`, `06` or the README, **this file wins** for chat, agents and tools
 > (see §1.3 for the list of differences). Existing, already-implemented code is listed in §2.
 

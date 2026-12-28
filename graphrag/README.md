@@ -39,7 +39,7 @@
 | Reranker | fastembed local cross-encoder `Xenova/ms-marco-MiniLM-L-6-v2` |
 | Agent | LangGraph, adaptive routing (chitchat / simple / complex), multi-agent for complex |
 | Web search | **NO** — not built |
-| External knowledge | Wikidata (ingestion) + Wikipedia summary lookup tool (query time), cached |
+| External knowledge | Wikidata enrichment during ingestion; chat retrieval stays in the local archive |
 | LangGraph checkpointer | **NO** — chat memory lives in `messages` table |
 | Chat memory | Per-message `summary` column, last 10 turns, query rewrite |
 | Background jobs | DB-as-queue (`articles.status`) + one in-process worker thread; no Inngest/Redis/Celery |
@@ -48,7 +48,20 @@
 | MCP | **Required Tier 1** `/mcp` Streamable HTTP endpoint inside FastAPI, wrapping shared read-only retrieval functions |
 | LLM providers | mock / openai / anthropic / gemini; **mock works with no keys** |
 | Frontend | Next.js + Tailwind + `react-force-graph-2d` |
-| Run | `npm install` → `npm run dev` starts API + web |
+| Run | Docker/Windows launchers start API + web; root-level npm assessment entry points remain planned |
+
+## Implemented chat workflow
+
+`POST /api/query` and `POST /api/query/stream` are implemented. Focused questions take a short path:
+intent/rewrite → graph-aware and hybrid retrieval → local rerank/MMR context selection → grounded summary →
+streamed answer → citation verification. Complex questions use a LangGraph workflow: Planner → parallel graph,
+document, and (when temporal) event-store research → merge → Skeptic counter-search → Reviewer checklist and
+one bounded gap round → Writer → citation verification → answer graph/timeline views. Conversation summaries
+and messages are stored in the existing SQLite tables. The mock provider works end-to-end without an LLM key.
+
+The retrieval tools are local read-only functions: `hybrid_search`, `graph_search`, `path_search`,
+`community_search`, and `timeline_search`. The local cross-encoder and MMR embeddings may download their
+model files on first use to `FASTEMBED_CACHE_PATH`; no web/Wikipedia query tool is used for answers.
 
 ## Glossary
 

@@ -1,5 +1,9 @@
 # 05 — Agentic Workflow (LangGraph)
 
+> **Current implementation:** This document is the original workflow design. The implemented tool names,
+> specialist-agent contracts, review rules, SSE events, and explicit v1 exclusions are maintained in
+> [`10_MULTI_AGENT_SPEC.md`](10_MULTI_AGENT_SPEC.md), which is authoritative where descriptions differ.
+
 > The agent decides **how** to answer. Retrieval tools (`04`) decide **what** evidence exists.
 > No LangGraph checkpointer is used. Chat memory lives in the `messages` table.
 

@@ -1,9 +1,10 @@
 # 06 — API and Frontend
 
-> **Status:** This document mostly describes the target design, not the current
-> API or UI. Implemented behavior is called out below. Retrieval, query/chat,
-> answer citations, conversation and settings APIs are not implemented. Do not
-> treat their examples or the planned document mutation endpoints as available.
+> **Status:** This document contains both implemented and planned behavior. The
+> chat routes, retrieval, answer citations, and conversation endpoints are
+> implemented according to [`10_MULTI_AGENT_SPEC.md`](10_MULTI_AGENT_SPEC.md).
+> Settings management and the document replace endpoint remain unimplemented;
+> the planned rows below must not be treated as available unless marked implemented.
 
 ## 1. API conventions
 
@@ -41,8 +42,8 @@ A duplicate found during processing marks the article `failed` with
 
 ### 2.2 Query
 
-**Planned only:** neither query endpoint, retrieval, nor answer citations are
-currently available.
+**Implemented:** both query endpoints and retrieval are available. The detailed,
+authoritative agent and tool contracts are in `10_MULTI_AGENT_SPEC.md`.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -55,8 +56,7 @@ Request:
  "conversation_id": "optional-uuid",
  "mode": "agentic"}
 ```
-`mode` ∈ `agentic` (default) | `graphrag` | `hybrid` | `vector_only` (`04` §12). Question length
-1–1000 chars.
+`mode` is currently only `agentic`. Question length is 1–1000 characters.
 
 **Response contract** (`/api/query` body and the SSE `done` event data):
 ```json

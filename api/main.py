@@ -62,7 +62,7 @@ def open_upload_without_following_symlinks(path: Path):
 def create_app(*, database_path: Path = DATABASE_PATH, upload_directory: Path = DATA_DIRECTORY / "uploads",
                index_directory: Path = DATA_DIRECTORY / "qdrant", enable_ingestion: bool = True,
                worker_factory=IngestionWorker, enable_enrichment: bool = False,
-               enrichment_worker_factory=WikidataWorker) -> FastAPI:
+               enrichment_worker_factory=WikidataWorker, agent_runner_factory=None) -> FastAPI:
     database_path = Path(database_path)
     upload_directory = Path(upload_directory)
 
@@ -73,6 +73,7 @@ def create_app(*, database_path: Path = DATABASE_PATH, upload_directory: Path = 
         enrichment_worker = enrichment_worker_factory(database_path) if enable_enrichment else None
         app.state.ingestion_worker = worker
         app.state.wikidata_worker = enrichment_worker
+        app.state.ranking_models = None
         try:
             if worker is not None:
                 worker.upload_directory = upload_directory.resolve()
@@ -87,6 +88,7 @@ def create_app(*, database_path: Path = DATABASE_PATH, upload_directory: Path = 
                 await asyncio.to_thread(worker.stop)
 
     app = FastAPI(title="Tech News GraphRAG", lifespan=lifespan)
+    app.state.database_path = database_path
 
     app.add_middleware(
         CORSMiddleware,
@@ -95,6 +97,9 @@ def create_app(*, database_path: Path = DATABASE_PATH, upload_directory: Path = 
         allow_headers=["Content-Type"],
         expose_headers=["Content-Disposition"],
     )
+
+    from api.chat import build_chat_router
+    app.include_router(build_chat_router(database_path, runner_factory=agent_runner_factory))
 
     @app.middleware("http")
     async def restrict_write_origin(request: Request, call_next):

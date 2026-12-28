@@ -1,0 +1,21 @@
+:global(.chat-route){display:inline-flex;align-items:center;margin-left:8px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;color:var(--muted-foreground);font-size:10px;font-weight:500;text-transform:uppercase}
+:global(.chat-interpreted){margin:6px 0;color:var(--muted-foreground);font-size:12px;line-height:1.5}
+:global(.chat-progress),:global(.chat-plan),:global(.chat-timeline),:global(.chat-paths){margin:14px 0;padding:12px 0;border-top:1px solid var(--border)}
+:global(.chat-progress){list-style:none;padding-left:0;display:grid;gap:4px}
+:global(.chat-progress li){display:flex;justify-content:space-between;gap:12px;padding:5px 0;color:var(--muted-foreground);font-size:12px}
+:global(.chat-progress-completed span){color:#27834f}
+:global(.chat-progress-failed span){color:var(--destructive)}
+:global(.chat-progress small),:global(.chat-verification){color:var(--muted-foreground);font-size:11px}
+:global(.chat-plan summary),:global(.chat-timeline>strong),:global(.chat-paths>strong){font-size:12px;font-weight:600;cursor:pointer}
+:global(.chat-task){padding:10px 0;border-bottom:1px solid var(--border)}
+:global(.chat-task:last-child){border-bottom:0}
+:global(.chat-task strong),:global(.chat-task small){display:block;line-height:1.5}
+:global(.chat-task p){margin:4px 0;color:var(--muted-foreground);font-size:12px}
+:global(.chat-task small){color:var(--muted-foreground);font-size:11px}
+:global(.chat-challenge){padding:9px 11px;border-left:2px solid #bd8530;background:color-mix(in oklch,#bd8530 8%,var(--background));font-size:12px;line-height:1.5}
+:global(.chat-verification){display:inline-block;margin:8px 0}
+:global(.chat-timeline div),:global(.chat-paths div){display:grid;grid-template-columns:90px minmax(0,1fr);gap:10px;padding:7px 0;border-bottom:1px solid var(--border);font-size:12px;line-height:1.5}
+:global(.chat-timeline div:last-child),:global(.chat-paths div:last-child){border-bottom:0}
+:global(.chat-timeline time){color:var(--muted-foreground);font-variant-numeric:tabular-nums}
+:global(.chat-form .send-button[title="Stop response"]){background:var(--destructive);color:#fff}
+@media(max-width:520px){:global(.chat-timeline div),:global(.chat-paths div){grid-template-columns:72px minmax(0,1fr)}}

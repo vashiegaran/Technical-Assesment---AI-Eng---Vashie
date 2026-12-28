@@ -1,7 +1,8 @@
 # 11 — Implementation Prompts (copy-paste, one unit at a time)
 
-> Companion to `10_MULTI_AGENT_SPEC.md` (the **spec**). The spec is the source of truth; these prompts tell a
-> coding model **what to build now** and **which spec sections to read**. Nothing here overrides the spec.
+> Companion to `10_MULTI_AGENT_SPEC.md` (the **spec**). The implementation described by these units is now
+> present in the workspace. Use the prompts to audit a unit, reproduce focused changes, or extend the system;
+> do not rerun them wholesale over the implemented code. The spec remains the source of truth.
 
 ## How to use
 
