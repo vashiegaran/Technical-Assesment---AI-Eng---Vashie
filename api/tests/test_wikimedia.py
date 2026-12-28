@@ -74,6 +74,30 @@ class EnrichmentTests(unittest.TestCase):
         with read_connection(self.database) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM wikidata_cache").fetchone()[0], 0)
 
+    def test_best_match_rejects_alias_with_conflicting_context(self):
+        entity = {"name": "SuperSIC", "type": "COMPANY", "description": "Semiconductor company"}
+        candidates = [{"id": "Q123", "label": "Marco Simoncelli", "description": "Italian motorcycle racer",
+                       "match": "SuperSIC"}]
+        with patch.object(wikimedia, "_embedding_scores", return_value=[0.61]) as score:
+            self.assertIsNone(wikimedia._best_match(entity, "SuperSIC expanded a technology business in Penang.", candidates))
+        self.assertIn("Entity type: COMPANY", score.call_args.args[0])
+        self.assertIn("motorcycle racer", score.call_args.args[1][0])
+
+    def test_best_match_accepts_strong_candidate(self):
+        entity = {"name": "SuperSIC", "type": "COMPANY", "description": "Semiconductor company"}
+        candidate = {"id": "Q456", "label": "SuperSIC", "description": "Malaysian semiconductor company", "match": ""}
+        with patch.object(wikimedia, "_embedding_scores", return_value=[0.82]):
+            self.assertIs(wikimedia._best_match(entity, "The company expanded semiconductor operations.", [candidate]), candidate)
+
+    def test_best_match_abstains_on_close_candidates(self):
+        entity = {"name": "SuperSIC", "type": "COMPANY", "description": "Semiconductor company"}
+        candidates = [
+            {"id": "Q456", "label": "SuperSIC Ltd", "description": "Semiconductor company", "match": ""},
+            {"id": "Q789", "label": "SuperSIC Group", "description": "Technology company", "match": ""},
+        ]
+        with patch.object(wikimedia, "_embedding_scores", return_value=[0.82, 0.79]):
+            self.assertIsNone(wikimedia._best_match(entity, "The company expanded semiconductor operations.", candidates))
+
 
 class WikimediaTests(unittest.TestCase):
     def test_search_and_enrich_selected_item_without_network(self):

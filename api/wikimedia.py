@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import re
 import ssl
@@ -9,6 +10,7 @@ from urllib.parse import urlparse
 import httpx
 import truststore
 
+from api.agents.limits import EMBED_MODEL
 from api.db import read_connection, write_transaction
 
 
@@ -20,8 +22,14 @@ QID_PATTERN = re.compile(r"Q[1-9][0-9]{0,11}\Z")
 USER_AGENT = "SignalKnowledgeWorkspace/1.0 (local entity linking" + (
     f"; {os.environ['WIKIMEDIA_CONTACT']})" if os.environ.get("WIKIMEDIA_CONTACT") else ")")
 MIN_INTERVAL = 2.0
+MIN_ENTITY_MATCH_SCORE = 0.70
+MIN_ENTITY_MATCH_MARGIN = 0.05
+MAX_ENTITY_CONTEXT_CHARS = 3000
+MAX_ENTITY_CONTEXT_CHUNKS = 3
 _throttle_lock = threading.Lock()
 _last_request = 0.0
+_embedding_lock = threading.Lock()
+_embedding_model = None
 
 
 class WikimediaError(RuntimeError):
@@ -117,21 +125,84 @@ def entity_details(qid, *, client):
     return result
 
 
-def _key(value):
-    return " ".join(str(value or "").casefold().split())
+def _source_context(database_path, entity_id):
+    with read_connection(database_path) as connection:
+        rows = connection.execute(
+            "SELECT substr(chunks.text, 1, ?) AS text FROM chunk_entities "
+            "JOIN chunks ON chunks.id = chunk_entities.chunk_id "
+            "JOIN articles ON articles.id = chunks.article_id "
+            "WHERE chunk_entities.entity_id = ? "
+            "ORDER BY articles.created_at DESC, chunks.position LIMIT ?",
+            (MAX_ENTITY_CONTEXT_CHARS // MAX_ENTITY_CONTEXT_CHUNKS, entity_id, MAX_ENTITY_CONTEXT_CHUNKS),
+        ).fetchall()
+    return "\n".join(row["text"] for row in rows)[:MAX_ENTITY_CONTEXT_CHARS]
 
 
-def _best_match(name, candidates):
-    key = _key(name)
-    return next((candidate for candidate in candidates if "disambiguation" not in candidate["description"].casefold()
-                 and key in {_key(candidate["label"]), _key(candidate.get("match"))}), None)
+def _embedding_scores(query, candidates):
+    global _embedding_model
+    with _embedding_lock:
+        if _embedding_model is None:
+            from fastembed import TextEmbedding
+
+            _embedding_model = TextEmbedding(EMBED_MODEL)
+        model = _embedding_model
+        query_vectors = list(model.query_embed(query))
+        candidate_vectors = list(model.passage_embed(candidates))
+
+    if len(query_vectors) != 1 or len(candidate_vectors) != len(candidates):
+        raise ValueError("Unexpected Wikidata embedding output.")
+    query_vector = [float(value) for value in query_vectors[0]]
+    query_norm = sum(value * value for value in query_vector) ** 0.5
+    if not query_norm or not math.isfinite(query_norm) or not all(math.isfinite(value) for value in query_vector):
+        raise ValueError("Invalid Wikidata query embedding.")
+
+    scores = []
+    for raw_vector in candidate_vectors:
+        vector = [float(value) for value in raw_vector]
+        if len(vector) != len(query_vector) or not all(math.isfinite(value) for value in vector):
+            raise ValueError("Wikidata embedding dimensions do not match.")
+        norm = sum(value * value for value in vector) ** 0.5
+        if not norm or not math.isfinite(norm):
+            scores.append(0.0)
+        else:
+            score = sum(left * right for left, right in zip(query_vector, vector)) / (query_norm * norm)
+            if not math.isfinite(score):
+                raise ValueError("Invalid Wikidata embedding score.")
+            scores.append(score)
+    return scores
+
+
+def _best_match(entity, context, candidates):
+    eligible = [candidate for candidate in candidates
+                if "disambiguation" not in candidate["description"].casefold()]
+    if not eligible:
+        return None
+
+    query = "\n".join(part for part in (
+        f"Entity: {entity['name']}",
+        f"Entity type: {entity['type']}",
+        f"Entity description: {entity['description'] or ''}",
+        f"Source context: {context}",
+    ) if part)
+    candidate_texts = ["\n".join(part for part in (
+        f"Wikidata label: {candidate['label']}",
+        f"Wikidata description: {candidate['description']}",
+        f"Wikidata search match: {candidate.get('match', '')}",
+    ) if part) for candidate in eligible]
+    scores = _embedding_scores(query, candidate_texts)
+    ranked = sorted(zip(scores, eligible), key=lambda item: item[0], reverse=True)
+    if ranked[0][0] < MIN_ENTITY_MATCH_SCORE:
+        return None
+    if len(ranked) > 1 and ranked[0][0] - ranked[1][0] < MIN_ENTITY_MATCH_MARGIN:
+        return None
+    return ranked[0][1]
 
 
 def enrich_entities(database_path, *, client=None, should_stop=lambda: False, limit=200):
-    """Link unattempted entities to an exact-name Wikidata match; network failures are retried on a later run."""
+    """Link unattempted entities to a contextually ranked Wikidata match; uncertain matches are left unlinked."""
     with read_connection(database_path) as connection:
         rows = connection.execute(
-            "SELECT id, name FROM entities WHERE wikidata_id IS NULL AND NOT EXISTS "
+            "SELECT id, name, type, description FROM entities WHERE wikidata_id IS NULL AND NOT EXISTS "
             "(SELECT 1 FROM wikidata_cache WHERE query = 'entity:' || entities.id) ORDER BY pagerank DESC, id LIMIT ?",
             (limit,)).fetchall()
     if not rows:
@@ -145,7 +216,9 @@ def enrich_entities(database_path, *, client=None, should_stop=lambda: False, li
             if should_stop():
                 break
             try:
-                candidate = _best_match(row["name"], search_entities(row["name"][:200], client=client))
+                candidates = search_entities(row["name"][:200], client=client)
+                context = _source_context(database_path, row["id"])
+                candidate = _best_match(row, context, candidates)
                 details = entity_details(candidate["id"], client=client) if candidate else None
             except WikimediaError:
                 break
