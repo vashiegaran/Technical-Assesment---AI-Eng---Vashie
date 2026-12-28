@@ -6,8 +6,6 @@ import threading
 import unittest
 from unittest.mock import patch
 
-import networkx as nx
-
 from api.db import initialize_database, read_connection, write_transaction
 from api.graph.store import rebuild_graph
 
@@ -85,19 +83,20 @@ class GraphRebuildTests(unittest.TestCase):
         self.assertEqual(rebuild_graph(self.database_path), counts)
         self.assertEqual(self.snapshot(), first)
 
-    def test_reciprocal_weights_are_summed_for_louvain(self) -> None:
+    def test_reciprocal_weights_are_summed_for_leiden(self) -> None:
         self.add_entities("a", "b")
         self.add_relationships(("1", "a", "b"), ("2", "a", "b"), ("3", "b", "a"))
-        original = nx.community.louvain_partitions
+        from api.graph.store import leidenalg
+        original = leidenalg.find_partition
         weights = []
 
-        def capture(graph, **kwargs):
-            weights.append(graph["a"]["b"]["weight"])
-            return original(graph, **kwargs)
+        def capture(graph, partition_type, **kwargs):
+            weights.append((graph.es["weight"], kwargs["weights"], kwargs["seed"]))
+            return original(graph, partition_type, **kwargs)
 
-        with patch("api.graph.store.nx.community.louvain_partitions", side_effect=capture):
+        with patch("api.graph.store.leidenalg.find_partition", side_effect=capture):
             counts = rebuild_graph(self.database_path)
-        self.assertEqual(weights, [3])
+        self.assertEqual(weights, [([3], "weight", 42)])
         self.assertEqual(counts["edges"], 2)
         self.assertEqual(counts["relationships"], 3)
 
@@ -158,6 +157,7 @@ class GraphRebuildTests(unittest.TestCase):
         rebuild_graph(self.database_path)
         before = self.snapshot()
         with write_transaction(self.database_path) as connection:
+            connection.execute("UPDATE settings SET value = 'louvain' WHERE key = 'community_algorithm'")
             connection.execute(
                 "CREATE TRIGGER reject_community BEFORE INSERT ON communities "
                 "BEGIN SELECT RAISE(ABORT, 'rejected'); END"
@@ -165,6 +165,8 @@ class GraphRebuildTests(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             rebuild_graph(self.database_path)
         self.assertEqual(self.snapshot(), before)
+        with read_connection(self.database_path) as connection:
+            self.assertEqual(connection.execute("SELECT value FROM settings WHERE key = 'community_algorithm'").fetchone()[0], 'louvain')
 
     def test_missing_database_is_not_created(self) -> None:
         missing = self.database_path.parent / "missing.db"

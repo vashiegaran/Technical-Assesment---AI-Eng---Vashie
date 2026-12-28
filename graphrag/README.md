@@ -33,7 +33,7 @@
 | Domain | Technology news: **global AI chip supply chain + Malaysia's semiconductor/AI ecosystem** |
 | Storage | SQLite (source of truth) |
 | Graph | NetworkX in memory, rebuilt from SQLite |
-| Communities | Leiden (`leidenalg`), fallback Louvain; benchmarked |
+| Communities | Leiden (`leidenalg`); summaries and benchmark planned |
 | Vectors | Qdrant local mode (dense + BM25 sparse, RRF) |
 | Embeddings | fastembed local: `BAAI/bge-small-en-v1.5` + `Qdrant/bm25` |
 | Reranker | fastembed local cross-encoder `Xenova/ms-marco-MiniLM-L-6-v2` |

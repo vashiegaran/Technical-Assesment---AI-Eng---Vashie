@@ -167,6 +167,17 @@ test('cards and communities render opt-in controls without fetching', () => {
   assert.match(entityCard, /https:\/\/example\.test\/entity\.jpg/);
   const storedCommunity = renderToStaticMarkup(React.createElement(module.exports.CommunityImage, { entity: storedEntity }));
   assert.match(storedCommunity, /https:\/\/example\.test\/entity\.jpg/);
+  const cluster = renderToStaticMarkup(React.createElement(module.exports.CommunityCard, {
+    item: { id: 3, title: 'Example cluster', size: 2, main_entity: storedEntity }, selected: true, onSelect: () => {},
+  }));
+  assert.match(cluster, /Example cluster/);
+  assert.match(cluster, /2 entities/);
+  assert.match(cluster, /aria-pressed="true"/);
+  assert.match(cluster, /https:\/\/example\.test\/entity\.jpg/);
+  let selected = null;
+  const clusterElement = module.exports.CommunityCard({ item: { id: 3, size: 2 }, selected: false, onSelect: (id) => { selected = id; } });
+  clusterElement.props.children[1].props.onClick();
+  assert.equal(selected, '3');
   const unsafeEntity = renderToStaticMarkup(React.createElement(module.exports.EntityCard, { item: { name: 'Unsafe', image_url: 'http://example.test/image.jpg' }, onSelect: () => {} }));
   assert.doesNotMatch(unsafeEntity, /http:\/\/example\.test/);
   const unknown = renderToStaticMarkup(React.createElement(module.exports.CommunityImage, { entity: { name: 'Unknown' } }));

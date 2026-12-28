@@ -5,6 +5,8 @@ The caller must not already hold api.db.write_transaction's process-wide lock.
 
 from pathlib import Path
 
+import igraph as ig
+import leidenalg
 import networkx as nx
 
 from api.db import write_transaction
@@ -61,11 +63,12 @@ def rebuild_graph(database_path: Path) -> dict[str, int]:
         elif not undirected.edges:
             communities = [{node} for node in graph]
         else:
-            previous_size = len(graph) + 1
-            for communities in nx.community.louvain_partitions(undirected, weight="weight", seed=42):
-                if len(communities) >= previous_size or len(communities) == 1:
-                    break
-                previous_size = len(communities)
+            leiden_graph = ig.Graph.from_networkx(undirected)
+            partition = leidenalg.find_partition(
+                leiden_graph, leidenalg.ModularityVertexPartition, weights="weight", seed=42
+            )
+            names = leiden_graph.vs["_nx_name"]
+            communities = [{names[index] for index in members} for members in partition]
         communities.sort(key=lambda members: (-len(members), tuple(sorted(members))))
 
         connection.execute("UPDATE entities SET community_id = NULL")
@@ -82,6 +85,10 @@ def rebuild_graph(database_path: Path) -> dict[str, int]:
                 ((ranks[node], community_id, node) for node in sorted(members)),
             )
 
+        connection.execute(
+            "INSERT INTO settings (key, value) VALUES ('community_algorithm', 'leiden') "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+        )
         return {
             "entities": len(graph),
             "edges": graph.number_of_edges(),

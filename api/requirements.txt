@@ -17,5 +17,7 @@ tiktoken>=0.7,<1
 qdrant-client>=1.10,<2
 fastembed>=0.4,<1
 networkx>=3.2,<4
+python-igraph>=0.11,<2
+leidenalg>=0.10,<1
 dateparser>=1.2,<2
 truststore>=0.10,<1

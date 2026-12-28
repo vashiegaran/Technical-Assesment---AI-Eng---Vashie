@@ -26,6 +26,16 @@ class FakeIndex:
     def delete_article(self, article_id):
         pass
 
+    def replace_derived_snapshot(self, snapshot_key, records):
+        if threading.get_ident() != self.owner:
+            raise AssertionError("Index used outside ingestion worker thread")
+        self.snapshot = list(records)
+
+    def delete_derived_snapshot(self, snapshot_key):
+        if threading.get_ident() != self.owner:
+            raise AssertionError("Index used outside ingestion worker thread")
+        self.snapshot = []
+
     def close(self):
         pass
 
@@ -80,6 +90,8 @@ class WikidataWorkerTests(unittest.TestCase):
                     status = connection.execute("SELECT status FROM articles WHERE id = 'article'").fetchone()[0]
                 if status == "completed":
                     break
+                self.assertIsNone(ingestion.status()["error"], ingestion.status())
+                self.assertNotEqual(status, "failed")
                 time.sleep(0.01)
             with read_connection(self.database) as connection:
                 error = connection.execute("SELECT error FROM articles WHERE id = 'article'").fetchone()[0]

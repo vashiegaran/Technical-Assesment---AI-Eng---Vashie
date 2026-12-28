@@ -4,6 +4,7 @@ import unittest
 
 from api.dashboard import get_graph, get_health, list_documents
 from api.db import initialize_database, write_transaction
+from api.graph.store import rebuild_graph
 
 
 class DashboardServiceTests(unittest.TestCase):
@@ -58,6 +59,9 @@ class DashboardServiceTests(unittest.TestCase):
             )
         graph = get_graph(database_path=self.database_path)
         self.assertEqual(graph["nodes"][0]["description"], "A semiconductor company.")
+        self.assertIsNone(graph["algorithm"])
+        rebuild_graph(self.database_path)
+        self.assertEqual(get_graph(database_path=self.database_path)["algorithm"], "leiden")
 
     def test_representative_entities_use_frequency_pagerank_and_id(self) -> None:
         with write_transaction(self.database_path) as connection:
@@ -84,6 +88,8 @@ class DashboardServiceTests(unittest.TestCase):
         self.assertEqual(graph['communities'][0]['main_entity']['id'], 'b')
         self.assertIsNone(graph['communities'][1]['main_entity'])
         with write_transaction(self.database_path) as connection:
+            connection.execute("UPDATE entities SET image_url = 'https://example.test/b.jpg' WHERE id = 'b'")
             connection.execute("INSERT INTO chunk_entities (chunk_id, entity_id) VALUES ('three', 'a')")
+        self.assertEqual(get_graph(database_path=self.database_path)['communities'][0]['main_entity']['image_url'], 'https://example.test/b.jpg')
         documents = {item['id']: item for item in list_documents(database_path=self.database_path)['items']}
         self.assertEqual(documents['article-a']['main_entity']['id'], 'a')

@@ -71,6 +71,7 @@ class IngestionRunnerTests(unittest.TestCase):
         self.assertEqual(outcome.status, "completed")
         self.assertGreater(outcome.chunk_count, 0)
         self.assertEqual(self.row("first")["title"], "Original title")
+        self.assertIn("AMD and Intel", self.row("first")["summary"])
         with read_connection(self.database_path) as connection:
             chunks = connection.execute("SELECT id, text, position FROM chunks WHERE article_id = 'first' ORDER BY position").fetchall()
             names = connection.execute("SELECT name, type FROM entities ORDER BY name").fetchall()
@@ -127,6 +128,21 @@ class IngestionRunnerTests(unittest.TestCase):
         self.assertIn("Entity and relationship extraction", message)
         self.assertIn("required format after retrying", message)
         self.assertNotIn("private document text", message)
+
+    def test_summary_failure_fails_document_and_cleans_up(self):
+        self.add_article("first")
+        with patch("api.ingest.runner.summarize_article", side_effect=RuntimeError("private summary detail")):
+            with self.assertRaisesRegex(RuntimeError, "private summary detail"):
+                self.ingest("first")
+        row = self.row("first")
+        self.assertEqual(row["status"], "failed")
+        self.assertEqual(row["ingestion_stage"], "chunking")
+        self.assertIn("Article summarization", row["error"])
+        self.assertNotIn("private summary detail", row["error"])
+        self.assertIsNone(row["summary"])
+        self.assertNotIn("first", self.index.points)
+        with read_connection(self.database_path) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM chunks").fetchone()[0], 0)
 
     def test_extraction_has_document_and_chunk_logging_context(self):
         self.add_article("first")
@@ -292,6 +308,9 @@ class IngestionRunnerTests(unittest.TestCase):
         self.add_article("first")
         class FakeClient:
             is_mock = False
+            def text(self, **kwargs):
+                return "AMD announced a deal."
+
             def json(self, **kwargs):
                 return ChunkExtraction(
                     entities=[ExtractedEntity(name="AMD", type="COMPANY", description="Company", importance=80),
@@ -302,6 +321,7 @@ class IngestionRunnerTests(unittest.TestCase):
                 )
         self.client = FakeClient()
         self.ingest("first")
+        self.assertEqual(self.row("first")["summary"], "AMD announced a deal.")
         with read_connection(self.database_path) as connection:
             row = connection.execute("SELECT event_sources.chunk_id, chunks.article_id, events.date FROM event_sources "
                                      "JOIN chunks ON chunks.id = event_sources.chunk_id "

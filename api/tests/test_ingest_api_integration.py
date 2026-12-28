@@ -30,6 +30,16 @@ class SparseModel:
 
 
 class IngestionApiIntegrationTests(unittest.TestCase):
+    def wait_for_worker_ready(self, app):
+        deadline = monotonic() + 15
+        while monotonic() < deadline:
+            status = app.state.ingestion_worker.status()
+            self.assertIsNone(status['error'], status)
+            if status['ready']:
+                return
+            sleep(0.02)
+        self.fail(f'Ingestion worker did not become ready: {status}')
+
     def test_failed_document_retries_through_worker(self):
         from api.ingest.prepare import prepare_document
         from api.tests.test_ingest_worker import FakeIndex
@@ -61,6 +71,7 @@ class IngestionApiIntegrationTests(unittest.TestCase):
                 failed = wait_for_status('failed')
                 self.assertEqual(failed['ingestion_stage'], 'preparing')
                 self.assertNotIn('private path', failed['error'])
+                self.wait_for_worker_ready(app)
                 self.assertEqual(client.post(f'/api/documents/{article_id}/retry').status_code, 202)
                 completed = wait_for_status('completed')
                 self.assertIsNone(completed['ingestion_stage'])
@@ -88,6 +99,7 @@ class IngestionApiIntegrationTests(unittest.TestCase):
                     sleep(0.02)
                 else:
                     self.fail('Document did not complete')
+                self.wait_for_worker_ready(app)
                 self.assertEqual(client.delete(f'/api/documents/{article_id}').status_code, 202)
                 deadline = monotonic() + 15
                 while monotonic() < deadline:

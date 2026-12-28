@@ -23,6 +23,7 @@ from api.ingest.persist import persist_graph
 from api.ingest.pipeline import ArticleStateError
 from api.ingest.prepare import prepare_document
 from api.ingest.quality import DocumentQualityError
+from api.ingest.summaries import summarize_article
 from api.llm.usage import UsageLedger, usage_scope
 
 
@@ -201,6 +202,9 @@ def ingest_article(article_id, *, database_path: Path, index, client) -> Ingesti
             chunks = chunk_text(document.clean_text)
             if not chunks:
                 raise ValueError("No chunks produced.")
+            stage = "Article summarization"
+            with usage_scope(UsageLedger(task_id=article_id)):
+                summary = summarize_article(title=expected["title"], chunks=chunks, client=client)
             with read_connection(database_path) as connection:
                 _fence(connection, expected)
                 published_at = connection.execute("SELECT published_at FROM articles WHERE id = ?", (article_id,)).fetchone()[0]
@@ -229,8 +233,8 @@ def ingest_article(article_id, *, database_path: Path, index, client) -> Ingesti
                 )
                 persist_graph(connection, article_id, extracted, published_at)
                 connection.execute(
-                    "UPDATE articles SET status = 'completed', error = NULL, "
-                    "updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?", (article_id,),
+                    "UPDATE articles SET status = 'completed', error = NULL, summary = ?, "
+                    "updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?", (summary, article_id),
                 )
             return IngestionOutcome(article_id, "completed", len(extracted))
         except Exception as error:

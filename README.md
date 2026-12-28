@@ -1,24 +1,26 @@
 # Tech News GraphRAG
 
 An in-progress Agentic GraphRAG application covering the global AI chip supply
-chain and Malaysia's semiconductor and AI ecosystem. Document ingestion and a
-local graph dashboard are implemented; retrieval and the agent remain planned.
+chain and Malaysia's semiconductor and AI ecosystem. Document ingestion, local
+search endpoints, and a graph dashboard are implemented; the conversational
+retrieval workflow and agent remain planned.
 
 ## Current Implementation
 
 The API starts an in-process ingestion worker and a separate Wikidata enrichment
-worker. The ingestion worker processes uploaded TXT, PDF, and HTML files serially,
+worker. The ingestion worker processes uploaded TXT, PDF, HTML, DOCX, and XLSX files serially,
 preparing and deduplicating text, creating chunks,
-indexing dense and sparse chunk vectors in local Qdrant, and persisting extracted
-entities, relationships, and eligible events in SQLite. A NetworkX rebuild updates
-PageRank and community assignments after each completed article. The dashboard
-can upload and list documents and display the stored graph.
+indexing dense and sparse chunk vectors in local Qdrant, and persisting article
+summaries, extracted entities, relationships, and eligible events in SQLite. A
+graph rebuild updates PageRank and seeded Leiden community assignments after each
+completed article. The dashboard can upload and inspect documents, display the
+stored graph and event timeline, and search derived records.
 
-This is an ingestion prototype, not a finished GraphRAG application. Retrieval,
-chat, the agent and MCP are not implemented. There are no entity or event vector
-embeddings, article summaries, or community summaries. No
-licensed dataset or seed workflow is supplied, and there is no replace document
-endpoint.
+This is an ingestion and search prototype, not a finished GraphRAG application.
+Chunk and derived-record search are available, but a conversational query API,
+chatbot, agent, and MCP are not implemented. Derived search indexes article
+summaries and extractive entity, event, and community records. No licensed dataset
+or seed workflow is supplied, and there is no replace document endpoint.
 
 - [api/schema.sql](api/schema.sql)
 - [api/config.py](api/config.py)
@@ -37,8 +39,8 @@ endpoint.
 SQLite stores articles, chunks, graph evidence, communities, events, chat history,
 and settings. An article's status is the processing queue. There are no article
 versions, job tables, embedding-tracking tables, or triggers. Qdrant local mode
-stores chunk vectors under the corresponding chunk IDs; NetworkX rebuilds graph
-metrics from SQLite.
+stores chunk vectors under the corresponding chunk IDs and a derived-record
+snapshot; NetworkX rebuilds graph metrics from SQLite.
 
 `content_hash` starts as `NULL`, must be unique when populated, and is required
 before an article can be marked `completed`. Replacing content and rebuilding its
@@ -72,11 +74,11 @@ network/model operations. This is a single-process coordination mechanism.
 
 | Milestone | Status |
 | --- | --- |
-| Ingestion | Single background worker, text preparation, deduplication, chunking, chunk indexing and graph persistence implemented |
+| Ingestion | Single background worker, text preparation, deduplication, chunking, article summaries, indexing and graph persistence implemented |
 | Wikidata enrichment | Independent background worker; queued entity lookups do not block document ingestion |
-| Graph | SQLite evidence, conservative event persistence, PageRank and community assignments implemented; summaries unavailable |
-| Dashboard and local API | Health, upload, document listing and graph reads implemented; chat, history and settings backend unavailable |
-| Retrieval, agent and MCP | Planned, not implemented |
+| Graph | SQLite evidence, conservative event persistence, PageRank, Leiden communities and extractive graph summaries implemented |
+| Dashboard and local API | Health, upload, document details, timeline, graph reads and search implemented; chat, history and settings backend unavailable |
+| Conversational retrieval, agent and MCP | Planned, not implemented |
 | Dataset and seed workflow | Not assembled or implemented |
 | Packaging | Docker Compose and Windows launcher implemented; root npm entry points planned |
 
@@ -124,10 +126,11 @@ to a public network.
 
 ## Dashboard
 
-The dashboard has overview, document, entity, force-directed graph, chat, history,
-and settings views. Health, document listing and graph views read real SQLite data.
-Chat, history and settings show unavailable until their APIs are implemented.
-The graph renders nodes and relationships produced by ingestion.
+The dashboard has overview, document, entity, force-directed graph, timeline, chat,
+history, and settings views. Document details, graph, and timeline views read
+stored data; the graph view can also search derived records. Chat, history and
+settings show unavailable until their APIs are implemented. The graph renders
+nodes and relationships produced by ingestion.
 
 Entities are linked to Wikidata automatically by a worker separate from ingestion
 (disable with the `use_wikidata` setting). It checks one entity at a time, so new
@@ -169,6 +172,13 @@ safe to expose publicly. Detailed job logs and full entity details are not imple
 
 ## Document Operations
 
+`GET /api/documents/{id}` returns document metadata, stored `summary` and
+`clean_text`; either may be unavailable. The dashboard displays summary and
+extracted-text tabs. `GET /api/documents/{id}/original` downloads an owned upload
+as an attachment, not an inline preview. It returns 404 if the original is missing,
+unowned, or fails the upload path and file safety checks, and 409 while deletion
+is pending. Migrated unowned files are not offered for download.
+
 `GET /api/documents` includes `ingestion_stage` and the boolean
 `deletion_requested`. Stages are `preparing`, `deduplicating`, `chunking`,
 `extracting`, `indexing`, and `saving`, in that order. A failed document retains
@@ -196,6 +206,63 @@ operations (retry also requires a failed document with no committed chunks), and
 503 when the worker is unavailable. Deletion and retry are coordinated only within
 the supported single API process; do not run another worker or mutate its database,
 uploads, or local Qdrant index concurrently.
+
+## Summaries, Timeline And Search
+
+New articles are summarized during ingestion. Mock mode uses up to the first
+three sentences, capped at 1,000 characters, without an LLM call. With a real
+provider, the worker summarizes chunks and combines their summaries; document
+content is sent to the provider and processing can incur API charges. Summaries
+are generated text, not independently verified facts or per-sentence citations.
+
+At startup and derived-snapshot refresh, completed articles with missing or
+blank summaries and nonblank stored clean text receive a deterministic local
+backfill. It keeps existing summaries, skips deletion-requested articles, and
+uses up to three sentences and 1,000 characters including the `Extractive summary:`
+prefix. Backfill itself makes no LLM or network call, even when a real provider
+is configured; embedding model downloads and other workers may still use the
+network. Restart the API after updating the code to run startup backfill and
+rebuild the derived index for existing data.
+
+Entity and community summaries are deterministic extractive records built from
+stored names, descriptions, mentions and relationships, not LLM analysis. The
+entity summary endpoint is `GET /api/graph/entities/{id}/summary`; community
+summaries are persisted during derived refresh and exposed by `GET /api/graph`.
+Entity summaries select at most five mentions and five relationships; community
+summaries select at most ten member mentions and ten internal relationships.
+Descriptions are limited to 500 characters and have unknown provenance. Source
+article and chunk IDs on individual mentions and relationships identify their
+evidence; aggregate IDs are navigation aids, not citations for descriptions or
+every claim or member. Relationships without a source chunk have no article
+citation. Graph data and summaries may be incomplete, stale, or incorrect.
+
+`GET /api/events` supplies the timeline with optional `start_date`, `end_date`,
+`search`, `entity_id`, and `article_id` filters. Date filters include year- or
+month-precision events whose date range overlaps the requested range. Results
+are ordered by date descending; `limit` defaults to 20 and is capped at 100,
+and `offset` is capped at 1,000,000. Each event includes at most 20 participants
+and 20 sources with truncation flags; source excerpts are capped at 2,000
+characters. The dashboard supports date and text filters and links source
+evidence to document details. Extracted events and their sources are not
+independent verification of a claim.
+
+`GET /api/search/chunks?q=...` searches completed, non-deleted article chunks
+and returns article and chunk IDs, position, text and score.
+`GET /api/search/derived?q=...` returns kind, ID, text, provenance and score for
+article summaries, entities, events and communities; optional `kind` selects
+`article_summary`, `entity`, `event`, or `community`. Both accept `mode=dense`
+(default) or `mode=sparse`, and `limit` defaults to 10 and is capped at 100.
+Queries must be nonblank and at most 2,000 characters. These are separate search
+modes, not a hybrid or conversational answer endpoint. Derived article-summary
+provenance lists the article's chunks, not claim-level citations. Use the actual
+source evidence to assess results; rankings and summaries are not guarantees.
+
+The derived snapshot is capped at 1,024 records, 2,000,000 bytes of text and
+serialized provenance combined, 100,000 characters per record, and 16,384
+serialized characters of provenance per record. Sparse embeddings are capped at
+4,096 values per record and 131,072 across a snapshot. Exceeding a budget fails
+the refresh rather than silently dropping records and can make search unavailable.
+These bounds and SQLite scans on search limit scalability.
 
 With Node.js and Python 3.12 installed, create an isolated Python environment and
 install the backend dependencies from the repository root:
@@ -241,6 +308,13 @@ Startup initializes or validates `data/app.db`, then starts the worker. Check
 ingestion-worker state, `queue` reports article counts, and `wikidata` reports
 the independent enrichment queue. An ingestion error degrades health; an
 initializing worker is not yet ready even if the top-level status is `ok`.
+Before readiness, the worker opens the index, recovers interrupted work and
+pending deletions, rebuilds the graph, backfills eligible summaries and refreshes
+the derived snapshot. Search can return 503 while the worker is starting,
+refreshing, stopping, or has failed. The first chunk search reconciles completed
+chunks, including older index entries, and can be slower. Resolve any reported
+worker error and restart the API for recovery; do not assume top-level `ok`
+alone means search is ready.
 
 ## OpenAI Key
 
@@ -279,11 +353,12 @@ starting the frontend to use a different local API. The root `npm install` and
 ## Ingestion Details And Limits
 
 The worker claims `pending` rows, prepares text and reserves its cleaned-text hash;
-duplicate and invalid documents become `failed`. It chunks the text, extracts graph
-data per chunk using the configured fast LLM, upserts chunk vectors, and commits the
-chunks, graph evidence, and `completed` status to SQLite. Extracted metadata may fill
+duplicate and invalid documents become `failed`. It chunks the text, summarizes the
+article and extracts graph data using the configured client, upserts chunk vectors,
+and commits the chunks, summary, graph evidence, and `completed` status to SQLite. Extracted metadata may fill
 missing author, publisher and publication date. Completed articles trigger a graph
 metrics rebuild; community titles are generated from entity names, not summaries.
+Leiden clusters are also rebuilt when the ingestion worker starts and after deletion.
 
 Mock mode matches only existing entity names and aliases plus a small built-in list.
 Same-sentence matches yield low-confidence `RELATED_TO` co-occurrence edges, not
@@ -404,7 +479,7 @@ in the offline package cache, so SDK integration and all live calls remain unver
 ## Document Preparation
 
 `prepare_document(path, media_type)` in [api/ingest/prepare.py](api/ingest/prepare.py)
-extracts local TXT, PDF, or HTML, cleans the text, rejects empty or short documents,
+extracts local TXT, PDF, HTML, DOCX, or XLSX, cleans the text, rejects empty or short documents,
 and calculates a cleaned-text hash. TXT uses UTF-8 with a Windows-1252 fallback;
 PDF uses `pypdf` and HTML uses `trafilatura`. Metadata is returned separately.
 
@@ -414,12 +489,13 @@ subsequent chunk and graph persistence. OCR for image-only PDFs is not included.
 
 ## Next Layers
 
-Continue toward the documented target with dataset preparation, expanded entity linking, community
-summaries, retrieval, MMR, adaptive research, and observability. Event persistence is
+Continue toward the documented target with dataset preparation, expanded entity linking,
+conversational retrieval, MMR, adaptive research, and observability. Event persistence is
 implemented only with the conservative matching and date limitations above.
 The in-process `/mcp` endpoint is required Tier 1 scope and will share retrieval
 functions and storage with the API. Other Tier 3 features remain deferred.
 
 Follow the combined build order in
 [graphrag/07_RUN_SECURITY_TESTING.md](graphrag/07_RUN_SECURITY_TESTING.md).
-MCP, Docker, and root npm entry points are planned, not implemented yet.
+MCP and root npm entry points are planned, not implemented yet; Docker Compose
+is available as described above.

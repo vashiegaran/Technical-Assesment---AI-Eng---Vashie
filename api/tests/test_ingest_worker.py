@@ -2,6 +2,7 @@ from pathlib import Path
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -21,6 +22,7 @@ class FakeIndex:
         self.path = path
         self.owner = threading.get_ident()
         self.operations = []
+        self.snapshot = []
         self.closed = False
         self.fail_upsert = set()
         self.fail_delete = set()
@@ -45,6 +47,23 @@ class FakeIndex:
         self.record("delete", article_id)
         if article_id in self.fail_delete:
             raise RuntimeError("secret cleanup detail")
+
+    def replace_derived_snapshot(self, snapshot_key, records):
+        if self.closed or threading.get_ident() != self.owner:
+            raise AssertionError("Index used after close or outside its owner thread")
+        self.snapshot = list(records)
+
+    def delete_derived_snapshot(self, snapshot_key):
+        if self.closed or threading.get_ident() != self.owner:
+            raise AssertionError("Index used after close or outside its owner thread")
+        self.snapshot = []
+
+    def query_derived(self, snapshot_key, query, *, kind=None, mode='dense', limit=10):
+        if self.closed:
+            raise AssertionError("Index used after close")
+        return [SimpleNamespace(payload={"kind": item.kind, "id": item.id, "text": item.text,
+                                         "provenance": item.provenance}, score=1.0)
+                for item in self.snapshot if kind is None or item.kind == kind][:limit]
 
     def close(self):
         self.record("close")
@@ -124,8 +143,13 @@ class IngestionWorkerTests(unittest.TestCase):
         worker = self.make_worker(client_factory=client_factory)
         with patch("api.ingest.worker.rebuild_graph", side_effect=track_rebuild):
             worker.start()
-            self.wait_for(lambda: len(rebuilds) == 3 and self.article_status("second") == "completed")
+            self.wait_for(lambda: len(rebuilds) == 3 and self.article_status("second") == "completed"
+                          and worker.status()["ready"])
             self.assertEqual(worker.status(), {"running": True, "starting": False, "ready": True, "error": None})
+            self.assertEqual({record.id for record in self.indexes[0].snapshot if record.kind == 'article_summary'},
+                             {'first', 'second'})
+            self.assertEqual({record['id'] for record in worker.search_derived('summary', kind='article_summary')},
+                             {'first', 'second'})
             worker.stop()
         index = self.indexes[0]
         self.assertEqual([article for op, article in index.operations if op == "upsert"], ["first", "second"])
@@ -303,7 +327,7 @@ class IngestionWorkerTests(unittest.TestCase):
 
         worker = self.make_worker(index_factory=factory)
         worker.start()
-        self.wait_for(lambda: self.article_status("good") == "completed")
+        self.wait_for(lambda: self.article_status("good") == "completed" and worker.status()["ready"])
         self.assertEqual(self.article_status("bad"), "failed")
         self.assertTrue(worker.status()["ready"])
         worker.stop()

@@ -1,16 +1,20 @@
 from contextlib import asynccontextmanager
 import asyncio
 import codecs
+from datetime import date
+import os
 from pathlib import Path
-from uuid import uuid4
+import stat
+from typing import Literal
+from uuid import UUID, uuid4
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from api.config import DATABASE_PATH, DATA_DIRECTORY
-from api.dashboard import get_graph, get_health, list_documents
-from api.db import initialize_database, write_transaction
+from api.dashboard import get_document, get_entity_summary, get_graph, get_health, list_documents, list_events
+from api.db import initialize_database, read_connection, write_transaction
 from api.ingest.extract import DOCX_MEDIA_TYPE, XLSX_MEDIA_TYPE, DocumentExtractionError, MissingParserError, extract_document
 from api.ingest.worker import IngestionWorker
 from api.wikidata_worker import WikidataWorker
@@ -20,6 +24,39 @@ MAX_UPLOAD_SIZE = 10 * 1024 * 1024
 MEDIA_TYPES = {".txt": "text/plain", ".pdf": "application/pdf", ".html": "text/html", ".htm": "text/html",
                ".docx": DOCX_MEDIA_TYPE, ".xlsx": XLSX_MEDIA_TYPE}
 ALLOWED_ORIGINS = ["http://localhost:3000", "http://localhost:3100"]
+
+
+def open_upload_without_following_symlinks(path: Path):
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        create_file = kernel.CreateFileW
+        create_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        create_file.restype = wintypes.HANDLE
+        handle = create_file(str(path), 0x80000000, 7, None, 3, 0x00200000, None)
+        if handle == wintypes.HANDLE(-1).value:
+            raise OSError(ctypes.get_last_error(), "Unable to open upload")
+        try:
+            descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+        except BaseException:
+            kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel.CloseHandle(handle)
+            raise
+    else:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+    try:
+        metadata = os.fstat(descriptor)
+        if (not stat.S_ISREG(metadata.st_mode) or getattr(metadata, "st_file_attributes", 0) & 0x400
+            or metadata.st_nlink > 1):
+            raise OSError("Upload is not a regular file")
+        return os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
 
 
 def create_app(*, database_path: Path = DATABASE_PATH, upload_directory: Path = DATA_DIRECTORY / "uploads",
@@ -56,6 +93,7 @@ def create_app(*, database_path: Path = DATABASE_PATH, upload_directory: Path = 
         allow_origins=ALLOWED_ORIGINS,
         allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["Content-Type"],
+        expose_headers=["Content-Disposition"],
     )
 
     @app.middleware("http")
@@ -83,6 +121,48 @@ def create_app(*, database_path: Path = DATABASE_PATH, upload_directory: Path = 
             return list_documents(database_path=database_path, status=status, search=search, limit=limit, offset=offset)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
+
+    @app.get("/api/documents/{article_id}")
+    def document(article_id: str) -> dict:
+        result = get_document(article_id, database_path=database_path)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        return result
+
+    @app.get("/api/documents/{article_id}/original")
+    def original_document(article_id: str):
+        with read_connection(database_path) as connection:
+            article = connection.execute(
+                "SELECT file_path, media_type, source_kind, upload_owned, deletion_requested FROM articles WHERE id = ?",
+                (article_id,),
+            ).fetchone()
+        if article is None:
+            raise HTTPException(status_code=404, detail="Document not found.")
+        if article["deletion_requested"]:
+            raise HTTPException(status_code=409, detail="Document deletion is pending.")
+        try:
+            if str(UUID(article_id)) != article_id or not article["upload_owned"] or article["source_kind"] != "file":
+                raise ValueError("Not an owned upload")
+            stored = Path(article["file_path"])
+            suffix = stored.suffix
+            root = upload_directory.resolve(strict=True)
+            if (stored.name != f"{article_id}{suffix}" or MEDIA_TYPES.get(suffix) != article["media_type"]
+                    or stored.parent.resolve(strict=True) != root):
+                raise ValueError("Invalid upload location")
+            upload = open_upload_without_following_symlinks(root / stored.name)
+        except (ValueError, OSError, RuntimeError):
+            raise HTTPException(status_code=404, detail="Original file unavailable.") from None
+
+        def contents():
+            with upload:
+                while chunk := upload.read(64 * 1024):
+                    yield chunk
+
+        return StreamingResponse(contents(), media_type="application/octet-stream", headers={
+            "Content-Disposition": f'attachment; filename="{article_id}{suffix}"',
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        })
 
     def request_document_operation(article_id: str, operation: str) -> dict:
         with write_transaction(database_path) as connection:
@@ -118,6 +198,56 @@ def create_app(*, database_path: Path = DATABASE_PATH, upload_directory: Path = 
     @app.get("/api/graph")
     def graph(limit: int = Query(300, ge=1, le=300)) -> dict:
         return get_graph(database_path=database_path, limit=limit)
+
+    @app.get("/api/graph/entities/{entity_id}/summary")
+    def entity_summary(entity_id: str) -> dict:
+        result = get_entity_summary(entity_id, database_path=database_path)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Entity not found.")
+        return result
+
+    @app.get("/api/search/chunks")
+    def search_chunks(q: str = Query(..., min_length=1, max_length=2000),
+                      mode: Literal["dense", "sparse"] = "dense",
+                      limit: int = Query(10, ge=1, le=100)) -> dict:
+        if not q.strip():
+            raise HTTPException(status_code=422, detail="Query must not be blank.")
+        worker = app.state.ingestion_worker
+        if worker is None:
+            raise HTTPException(status_code=503, detail="Chunk search is unavailable.")
+        try:
+            if not worker.status().get("ready"):
+                raise RuntimeError("Worker is not ready.")
+            return {"items": worker.search_chunks(q, mode=mode, limit=limit)}
+        except Exception:
+            raise HTTPException(status_code=503, detail="Chunk search is unavailable.") from None
+
+    @app.get("/api/search/derived")
+    def search_derived(q: str = Query(..., min_length=1, max_length=2000),
+                       kind: Literal["article_summary", "entity", "event", "community"] | None = None,
+                       mode: Literal["dense", "sparse"] = "dense",
+                       limit: int = Query(10, ge=1, le=100)) -> dict:
+        if not q.strip():
+            raise HTTPException(status_code=422, detail="Query must not be blank.")
+        worker = app.state.ingestion_worker
+        if worker is None:
+            raise HTTPException(status_code=503, detail="Derived search is unavailable.")
+        try:
+            return {"items": worker.search_derived(q, kind=kind, mode=mode, limit=limit)}
+        except Exception:
+            raise HTTPException(status_code=503, detail="Derived search is unavailable.") from None
+
+    @app.get("/api/events")
+    def events(start_date: date | None = None, end_date: date | None = None,
+               search: str | None = Query(None, max_length=200),
+               entity_id: str | None = Query(None, max_length=200),
+               article_id: str | None = Query(None, max_length=200),
+               limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0, le=1000000)) -> dict:
+        try:
+            return list_events(database_path=database_path, start_date=start_date, end_date=end_date,
+                               search=search, entity_id=entity_id, article_id=article_id, limit=limit, offset=offset)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
 
     @app.post("/api/documents", status_code=202)
     async def upload_document(file: UploadFile = File(...)) -> dict:

@@ -8,8 +8,8 @@
 **Implemented now:** the API starts one in-process worker, which serially claims
 pending uploads and runs preparation, cleaned-text deduplication, chunking, local
 dense and sparse chunk indexing, per-chunk graph extraction and SQLite graph
-persistence. It rebuilds PageRank and Louvain communities after each completed
-article and on startup. Health exposes worker state and queue counts. Local mock
+persistence. It rebuilds PageRank and Leiden communities after each completed
+article, on startup, and during deletion. Health exposes worker state and queue counts. Local mock
 extraction recognizes stored names and aliases and a small built-in list; it emits
 co-occurrence edges, not established relationships, and no events.
 
@@ -424,7 +424,7 @@ cleanup_article_data(article_id):
 
 ## 7. Graph store (`api/graph/store.py`)
 
-**Current:** `rebuild_graph` computes PageRank and deterministic-seeded Louvain
+**Current:** `rebuild_graph` computes PageRank and deterministic-seeded Leiden
 communities from SQLite relationship counts, persists assignments and simple
 entity-name titles, and leaves community summaries NULL. The cached graph and
 retrieval helpers below are target design, not implemented.
@@ -442,8 +442,8 @@ Helpers used by retrieval (`04`): `neighbors(entity_ids, hops)`, `paths(a, b, ma
 
 ## 8. Graph rebuild: `rebuild_graph()`
 
-**Target design below.** The current worker rebuilds once at startup and after each
-completed article, not after queue drain, delete, or seed. It does not create
+**Target design below.** The current worker rebuilds once at startup, after each
+completed article, and during deletion, not after queue drain or seed. It does not create
 Wikidata edges, summaries, community embeddings, a graph JSON export, or a cache.
 Small graph → full recompute is the target.
 

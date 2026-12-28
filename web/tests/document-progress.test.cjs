@@ -94,7 +94,7 @@ test('action controls reflect eligibility, queued deletion, errors and accessibi
   assert.doesNotMatch(failure, /re-upload/i);
 });
 
-function dashboardHarness() {
+function dashboardHarness(initialPath = '/documents/1') {
   const filename = path.join(__dirname, '../app/page.jsx');
   const states = [];
   const effects = [];
@@ -149,18 +149,26 @@ function dashboardHarness() {
   };
   const cards = loadCards(fetch);
   const window = {
-    location: { pathname: '/documents/1', search: '' },
-    history: { pushState() {}, replaceState() {} },
+    location: { pathname: initialPath, search: '' },
+    history: {
+      pushState(_state, _title, url) { const parsed = new URL(url, 'http://localhost'); window.location.pathname = parsed.pathname; window.location.search = parsed.search; },
+      replaceState(_state, _title, url) { this.pushState(_state, _title, url); },
+    },
     addEventListener() {}, removeEventListener() {},
     confirm(message) { prompts.push(message); return confirm; },
   };
   const module = { exports: {} };
   const stub = () => null;
+  const documentDetails = () => null;
+  const timeline = () => null;
   const requireMock = (name) => {
     if (name === 'react') return fakeReact;
     if (name === '../components/common/cards') return cards;
     if (name === '../components/common/wikimedia-details') return { __esModule: true, default: stub };
-    if (name === '../components/layout/top-bar') return { __esModule: true, default: stub, views: [{ id: 'documents', label: 'Documents' }] };
+    if (name === '../components/common/entity-summary') return { __esModule: true, default: stub };
+    if (name === '../components/common/document-details') return { __esModule: true, default: documentDetails };
+    if (name === '../components/layout/top-bar') return { __esModule: true, default: stub, views: [{ id: 'documents', label: 'Documents' }, { id: 'timeline', label: 'Timeline' }] };
+    if (name === './views/timeline') return { __esModule: true, default: timeline };
     if (name.startsWith('./views/')) return stub;
     if (name === 'sonner') return { toast: {} };
     return localRequire(name);
@@ -176,10 +184,27 @@ function dashboardHarness() {
     }
     return null;
   }
-  function actions(tree) { return find(tree, (element) => element.type === cards.DocumentActions)?.props; }
+  function actions(tree) {
+    const props = find(tree, (element) => element.type === documentDetails)?.props;
+    if (!props?.item) return undefined;
+    return { ...props, item: props.item, notice: props.action?.notice, error: props.action?.error,
+      onAction: (operation) => props.onAction(props.item, operation) };
+  }
   async function flush() { await new Promise((resolve) => setImmediate(resolve)); }
-  return { render, find, actions, flush, requests, prompts, timers, mount: async () => { render(); mounted = true; effects.forEach((effect) => effect()); await flush(); }, holdDocuments: () => { heldDocuments = {}; return heldDocuments; }, setOperationFailure: (value) => { operationFailure = value; }, setFailDocuments: (value) => { failDocuments = value; }, setDocument: (value) => { document = value; }, setWorker: (value) => { worker = value; }, setConfirm: (value) => { confirm = value; } };
+  return { render, find, actions, flush, requests, prompts, timers, window, timeline, documentDetails, mount: async () => { render(); mounted = true; effects.forEach((effect) => effect()); await flush(); }, holdDocuments: () => { heldDocuments = {}; return heldDocuments; }, setOperationFailure: (value) => { operationFailure = value; }, setFailDocuments: (value) => { failDocuments = value; }, setDocument: (value) => { document = value; }, setWorker: (value) => { worker = value; }, setConfirm: (value) => { confirm = value; } };
 }
+
+test('timeline source opens independent details for a document outside the current page', async () => {
+  const dashboard = dashboardHarness('/timeline');
+  await dashboard.mount();
+  const timeline = dashboard.find(dashboard.render(), (element) => element.type === dashboard.timeline);
+  assert.equal(timeline.props.online, true);
+  timeline.props.onOpenDocument('outside-page');
+  assert.equal(dashboard.window.location.pathname, '/documents/outside-page');
+  const details = dashboard.find(dashboard.render(), (element) => element.type === dashboard.documentDetails);
+  assert.equal(details.props.id, 'outside-page');
+  assert.equal(details.props.item, undefined);
+});
 
 test('dashboard preserves selection on failed refresh and polls queued deletion until removal', async () => {
   const dashboard = dashboardHarness();
@@ -216,7 +241,7 @@ test('dashboard preserves selection on failed refresh and polls queued deletion 
   await dashboard.flush();
   const tree = dashboard.render();
   assert.equal(dashboard.actions(tree), undefined);
-  assert.ok(dashboard.find(tree, (element) => element.props?.role === 'status' && String(element.props.children).includes('no longer available')));
+  assert.ok(dashboard.find(tree, (element) => element.props?.id === '1' && element.props?.onAction));
 });
 
 test('retry asks about provider costs and updates the document to pending', async () => {

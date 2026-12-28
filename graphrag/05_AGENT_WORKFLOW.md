@@ -245,9 +245,28 @@ class Classification(BaseModel):
 
 | Route | Definition | Examples |
 |---|---|---|
-| `chitchat` | Greeting, thanks, "what can you do" | "hi", "thanks!" |
+| `chitchat` | No archive retrieval is appropriate: greetings, thanks, capability questions, or requests outside the archive's AI-chip and Malaysia semiconductor/AI-news scope | "hi", "thanks!", "What's the weather in Penang?" |
 | `simple` | One retrieval pass can answer it: single entity facts, direct relation, a path between two named entities, global themes | "What is AMD?", "Who manufactures chips for Nvidia?", "How do export controls affect Johor data centres?", "Main themes?" |
 | `complex` | Several sub-questions, time ranges or trends, multi-aspect comparison, impact/analysis over time, report-style requests | "What is AMD and how has it shaped AI in Malaysia over the past 5 years?", "Compare Penang and Johor…" |
+
+Classify the substantive request, not its opening words: a greeting followed by an in-scope question
+is not `chitchat`. Entity presence alone does not make a request in-scope; for example, Penang in a
+weather question is not a reason to search the semiconductor archive. Off-topic requests receive a
+brief boundary response and do not enter retrieval.
+
+**Routing examples (classifier prompt and regression cases):**
+
+| Question | Route | Kind |
+|---|---|---|
+| "Hi" / "thanks!" / "what can you do?" | `chitchat` | - |
+| "What's the weather in Penang?" | `chitchat` | - |
+| "Hi, what is AMD?" | `simple` | `entity` |
+| "What is AMD?" | `simple` | `entity` |
+| "Who manufactures chips for Nvidia?" | `simple` | `relation` |
+| "How do US export controls affect Johor data centres?" | `simple` | `path` |
+| "What are the main themes in the news?" | `simple` | `global` |
+| "What is AMD and how has it shaped AI in Malaysia over the past 5 years?" | `complex` | - |
+| "Compare Penang and Johor as chip hubs" | `complex` | - |
 
 `simple_kind`: entity (1 entity) · relation (2 entities, direct) · path ("through", "affect", "via",
 "connected", 2 entities) · global ("main themes", "overall", "trends", "summary of the news").
@@ -261,8 +280,40 @@ Broad questions are always routed `complex`.
 
 `linked_entities = link_entities(standalone_question)` (`04` §4) runs in this node too, in code.
 
+**Planned classifier prompt (`CLASSIFY_SYSTEM`):**
+
+```text
+You classify a user's standalone question for a knowledge base about global AI chips and their supply chain, plus Malaysia's semiconductor and AI ecosystem.
+
+Choose exactly one route:
+- chitchat: no knowledge-base retrieval is appropriate. This includes greetings, thanks, capability questions, and requests outside the knowledge base's subject area.
+- simple: one retrieval pass can answer an in-scope question.
+- complex: the in-scope question needs multiple parts, broad coverage, a comparison, a timeline, or analysis across time.
+
+For simple questions, choose one kind:
+- entity: asks about one subject.
+- relation: asks about a direct relationship between subjects.
+- path: asks how two subjects connect, especially through intermediate subjects.
+- global: asks for overall themes or trends in the archive.
+
+Classify the substantive request, not its opening words. A greeting does not turn a real question into chitchat. A known entity or place mentioned in an off-topic request does not make that request in-scope. For example, weather in Penang is off-topic; Penang's semiconductor investments are in-scope. Do not retrieve or answer the question in this step.
+
+Examples:
+- "What's the weather in Penang?" -> route=chitchat
+- "Hi, what is AMD?" -> route=simple, simple_kind=entity, entities=["AMD"]
+- "How do US export controls affect Johor data centres?" -> route=simple, simple_kind=path
+- "What is AMD and how has it shaped AI in Malaysia over the past 5 years?" -> route=complex
+
+Return only JSON matching the Classification schema. Use null for simple_kind when route is chitchat or complex. Extract entity names from the question; do not invent entities.
+```
+
+The mock classifier must follow the same route semantics: `chitchat` includes off-topic requests,
+even when they mention a known entity or place. A greeting prefix does not override an in-scope
+question. Return the structured classification only; do not retrieve or answer in this node.
+
 **Mock classify (rules):**
-- chitchat: matches `^(hi|hello|hey|thanks|thank you|what can you do)` and has no linked entity.
+- Chitchat greetings: matches `^(hi|hello|hey|thanks|thank you|what can you do)` only when there is no substantive question after the greeting.
+- Off-topic: classify as `chitchat` when the request is outside the archive's AI-chip and Malaysia semiconductor/AI-news scope; a linked entity by itself does not make the request in-scope.
 - complex if any: contains " and " joining two question clauses; temporal phrases (`past \d+ years`,
   `since \d{4}`, `between \d{4} and \d{4}`, `over time`, `history of`, `timeline`); "compare" with
   "role|impact|strategy"; "how has … shaped|impacted|changed".
@@ -288,6 +339,13 @@ Broad questions are always routed `complex`.
 | path | `path_search(e1, e2, max_hops=4)` + `hybrid_search(q)` |
 | global | `community_search(q)` + `hybrid_search(q)` |
 
+**Timeline lookup (simple path):** when `temporal` is true and at least one entity is linked, also call
+`timeline_search(linked entities, date range from time_expression, limit=10)` (`04` §17). It reads the
+ingestion-time event store, so it needs no LLM. Events are not chunks and skip fusion and reranking;
+they are added to the answer context as one line each (format in §8.6), ordered by
+date, with any stored date conflicts. Each event's source chunks may join the candidate pool so its
+claims can be cited.
+
 Then RRF fusion (`04` §8) → `select_context` (`04` §9, budget `CONTEXT_BUDGET_SIMPLE`, MMR,
 ordering; small-to-big remains Tier 3) with path evidence pinned → `state.context`,
 `state.paths`, `state.sources`.
@@ -303,7 +361,9 @@ names or question keywords.
 
 ### 6.3 `simple_answer` — required step 5 (synthesis)
 Strong model, **streamed**. Same output rules as the report (§13.1–§13.3) in a shorter format.
-Then → `verifier`.
+Inputs: standalone question, requested format, assumptions, facts, numbered sources, graph
+relationship lines, found paths, timeline event lines (when looked up), community summaries
+(`global` only), and gaps. Then → `verifier`.
 
 ## 7. Planner (node `planner`)
 

@@ -218,5 +218,10 @@ export function CommunityImage({ entity }) {
   const [failedUrl, setFailedUrl] = useState(null);
   const image = lookup.state?.image;
   const src = image?.url || imageUrl(entity?.image_url);
-  return <div className="community-image">{src && src !== failedUrl && <img src={src} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setFailedUrl(src)} />}<CommonsControls entity={entity} lookup={lookup} compact /></div>;
+  return <div className="community-image"><div className="community-image-frame">{src && src !== failedUrl ? <img src={src} alt={entity?.name || 'Community representative'} loading="lazy" referrerPolicy="no-referrer" onError={() => setFailedUrl(src)} /> : <span aria-hidden="true">{(entity?.name || '?').slice(0, 1).toUpperCase()}</span>}</div><CommonsControls entity={entity} lookup={lookup} compact /></div>;
+}
+
+export function CommunityCard({ item, selected, onSelect }) {
+  const color = communityColors[Math.abs(Number(item.id) || 0) % communityColors.length];
+  return <article className={`cluster-card ${selected ? 'selected' : ''}`} style={{ '--community-color': color }}><CommunityImage entity={item.main_entity} /><button type="button" className="cluster-select" onClick={() => onSelect(String(item.id))} aria-pressed={selected}><span className="cluster-label"><i />Cluster {item.id}</span><strong>{item.title || `Community ${item.id}`}</strong><span>{item.size} {item.size === 1 ? 'entity' : 'entities'}</span>{item.main_entity?.name && <span className="cluster-representative">{item.main_entity.name}</span>}</button><details style={{ padding: '0 12px 12px', fontSize: 12, overflowWrap: 'anywhere' }}><summary style={{ cursor: 'pointer' }}>Summary and members</summary>{item.summary ? <><strong>Last indexed summary</strong><p>{item.summary}</p></> : <p>Summary unavailable.</p>}{item.member_names?.length ? <><strong>Current members</strong><ul>{item.member_names.map((name, index) => <li key={`${name}-${index}`}>{name}</li>)}</ul>{item.member_count > item.member_names.length && <p>Showing {item.member_names.length} of {item.member_count} members.</p>}</> : <p>{Array.isArray(item.member_names) ? 'No members.' : 'Member list unavailable.'}</p>}</details></article>;
 }
