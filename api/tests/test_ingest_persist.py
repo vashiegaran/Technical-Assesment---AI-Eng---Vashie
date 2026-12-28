@@ -59,15 +59,14 @@ class PersistGraphTests(unittest.TestCase):
         self.assertEqual(self.connection.execute("SELECT source_id, confidence, occurred_at, chunk_id FROM relationships").fetchone(), ("amd", 0.73, "2024-06-09", "chunk-1"))
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM chunk_entities WHERE chunk_id = 'chunk-1'").fetchone()[0], 2)
 
-    def test_type_conflict_rolls_back_whole_caller_transaction(self):
+    def test_type_conflict_reuses_existing_entity_and_type(self):
         with self.connection:
             self.connection.execute("INSERT INTO entities (id, name, normalized_name, type) VALUES ('amd', 'AMD', 'amd', 'COMPANY')")
-        with self.assertRaises(EntityConflictError):
-            with self.connection:
-                self.connection.execute("INSERT INTO entities (id, name, normalized_name, type) VALUES ('temp', 'Temporary', 'temporary', 'COMPANY')")
-                self.persist("article-1", "chunk-1", self.extraction(entity_type="PERSON"))
-        self.assertIsNone(self.connection.execute("SELECT id FROM entities WHERE id = 'temp'").fetchone())
-        self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM chunk_entities").fetchone()[0], 0)
+        with self.connection:
+            self.connection.execute("BEGIN")
+            self.persist("article-1", "chunk-1", self.extraction(entity_type="PERSON"))
+        self.assertEqual(self.connection.execute("SELECT id, type FROM entities WHERE normalized_name = 'amd'").fetchone(), ("amd", "COMPANY"))
+        self.assertEqual(self.connection.execute("SELECT entity_id FROM chunk_entities WHERE chunk_id = 'chunk-1' AND entity_id = 'amd'").fetchone(), ("amd",))
 
     def test_event_counts_and_conservative_merging(self):
         with self.connection:
@@ -110,15 +109,21 @@ class PersistGraphTests(unittest.TestCase):
         self.assertEqual(result["events"], 0)
         self.assertEqual(self.connection.execute("SELECT source_count, article_count FROM events").fetchall(), [(1, 1)])
 
-    def test_conflict_after_earlier_chunk_writes_rolls_back(self):
+    def test_ambiguous_match_after_earlier_chunk_writes_rolls_back(self):
+        with self.connection:
+            self.connection.executemany(
+                "INSERT INTO entities (id, name, normalized_name, type, aliases) VALUES (?, ?, ?, 'COMPANY', '[\"Conflict\"]')",
+                [("first", "First", "first"), ("second", "Second", "second")],
+            )
+        conflicting = self.extraction(name="Conflict")
         with self.assertRaises(EntityConflictError):
             with self.connection:
                 self.connection.execute("BEGIN")
                 persist_graph(self.connection, "article-1", [
                     ("chunk-1", self.chunks["chunk-1"], self.extraction()),
-                    ("chunk-2", self.chunks["chunk-2"], self.extraction(entity_type="PERSON")),
+                    ("chunk-2", self.chunks["chunk-2"], conflicting),
                 ])
-        self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM entities").fetchone()[0], 0)
+        self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM entities").fetchone()[0], 2)
         self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM chunk_entities").fetchone()[0], 0)
 
     def test_requires_existing_transaction(self):

@@ -85,8 +85,6 @@ def _resolve(connection: sqlite3.Connection, entity) -> str:
     if len(matches) > 1:
         raise EntityConflictError("Multiple entities match the supplied name.")
     if matches:
-        if matches[0][1] != entity.type:
-            raise EntityConflictError("Matching entity has an incompatible type.")
         return matches[0][0]
     entity_id = str(uuid4())
     connection.execute(
