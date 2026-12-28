@@ -76,7 +76,7 @@ class ReviewerTests(unittest.TestCase):
                                 "findings": [], "gap_round": 0, "gaps": []}, self.config)
         self.assertTrue(result["review"].ready)
         self.assertEqual(result["review"].gap_tasks, [])
-        self.assertIn("Timeline: what happened", result["gaps"])
+        self.assertEqual(result["gaps"], ["Coverage gap: what happened"])
 
 
 if __name__ == "__main__":

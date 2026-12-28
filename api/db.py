@@ -40,10 +40,19 @@ def _reference_schema(schema: str) -> tuple[int, list[tuple]]:
 
 
 def _v3_schema(schema: str) -> str:
-    return (schema.replace("    ingestion_stage TEXT CHECK (ingestion_stage IN ('preparing','deduplicating','chunking','extracting','indexing','saving')),\n", "")
+    return (_v4_schema(schema)
+            .replace("    ingestion_stage TEXT CHECK (ingestion_stage IN ('preparing','deduplicating','chunking','extracting','indexing','saving')),\n", "")
             .replace("    deletion_requested INTEGER NOT NULL DEFAULT 0 CHECK (deletion_requested IN (0,1)),\n", "")
             .replace("    upload_owned INTEGER NOT NULL DEFAULT 0 CHECK (upload_owned IN (0,1)),\n", "")
             .replace("PRAGMA user_version = 4;", "PRAGMA user_version = 3;"))
+
+
+def _v4_schema(schema: str) -> str:
+    start = schema.index("CREATE TABLE IF NOT EXISTS agent_traces (")
+    end = schema.index("\n\nCREATE TABLE IF NOT EXISTS settings", start)
+    return (schema[:start] + schema[end + 2:]
+            .replace("CREATE INDEX IF NOT EXISTS idx_agent_traces_request ON agent_traces(request_id, sequence);\n", "")
+            .replace("PRAGMA user_version = 5;", "PRAGMA user_version = 4;"))
 
 
 def _v2_schema(schema: str) -> str:
@@ -104,6 +113,17 @@ def _migrate_v3(connection: sqlite3.Connection) -> None:
     connection.execute("PRAGMA user_version = 4")
 
 
+def _migrate_v4(connection: sqlite3.Connection) -> None:
+    schema = SCHEMA_PATH.read_text(encoding="utf-8")
+    table_start = schema.index("CREATE TABLE IF NOT EXISTS agent_traces (")
+    table_end = schema.index("\n\nCREATE TABLE IF NOT EXISTS settings", table_start)
+    connection.execute(schema[table_start:table_end].strip())
+    index_statement = next(line.strip().removesuffix(";") for line in schema.splitlines()
+                           if line.startswith("CREATE INDEX IF NOT EXISTS idx_agent_traces_request "))
+    connection.execute(index_statement)
+    connection.execute("PRAGMA user_version = 5")
+
+
 def _v4_migrated_catalog(v3_schema: str, old_schema: str | None = None) -> list[tuple]:
     with closing(sqlite3.connect(':memory:')) as reference:
         reference.row_factory = sqlite3.Row
@@ -114,6 +134,14 @@ def _v4_migrated_catalog(v3_schema: str, old_schema: str | None = None) -> list[
         return _catalog(reference)
 
 
+def _is_v5_catalog(catalog: list[tuple], v4_catalogs: tuple, expected_catalog: list[tuple]) -> bool:
+    trace_names = {"agent_traces", "idx_agent_traces_request"}
+    trace_catalog = [entry for entry in catalog if entry[1] in trace_names]
+    expected_trace = [entry for entry in expected_catalog if entry[1] in trace_names]
+    base_catalog = [entry for entry in catalog if entry[1] not in trace_names]
+    return trace_catalog == expected_trace and base_catalog in v4_catalogs
+
+
 def initialize_database(
     database_path: Path = DATABASE_PATH,
     *,
@@ -122,6 +150,8 @@ def initialize_database(
     database_path = Path(database_path)
     schema = SCHEMA_PATH.read_text(encoding="utf-8")
     expected_version, expected_catalog = _reference_schema(schema)
+    v4_schema = _v4_schema(schema)
+    v4_version, v4_catalog = _reference_schema(v4_schema)
     v3_schema = _v3_schema(schema)
     _, v3_catalog = _reference_schema(v3_schema)
     legacy_schema = _legacy_schema(schema)
@@ -130,7 +160,7 @@ def initialize_database(
     v2_schema = _v2_schema(schema)
     _, v2_catalog = _reference_schema(v2_schema)
     v3_migrated_catalog = _v3_migrated_catalog(v3_schema, v2_schema)
-    v4_catalogs = (expected_catalog, _v4_migrated_catalog(v3_schema),
+    v4_catalogs = (v4_catalog, _v4_migrated_catalog(v3_schema),
                    _v4_migrated_catalog(v3_schema, v2_schema))
     database_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -141,8 +171,9 @@ def initialize_database(
         is_legacy = version == legacy_version and catalog == legacy_catalog
         is_v2 = version == 2 and catalog in (v2_catalog, migrated_catalog)
         is_v3 = version == 3 and catalog in (v3_catalog, v3_migrated_catalog)
-        is_current = version == expected_version and catalog in v4_catalogs
-        if not is_empty and not is_legacy and not is_v2 and not is_v3 and not is_current:
+        is_v4 = version == v4_version and catalog in v4_catalogs
+        is_current = version == expected_version and _is_v5_catalog(catalog, v4_catalogs, expected_catalog)
+        if not is_empty and not is_legacy and not is_v2 and not is_v3 and not is_v4 and not is_current:
             raise IncompatibleDatabaseError(
                 f"Database schema at {database_path} does not match the current schema; "
                 "no migration or reset was performed."
@@ -162,6 +193,13 @@ def initialize_database(
                         raise IncompatibleDatabaseError("Migration produced an incompatible schema or foreign key violations.")
             finally:
                 connection.execute('PRAGMA foreign_keys = ON')
+
+        if is_v4 or is_legacy or is_v2 or is_v3:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                _migrate_v4(connection)
+                if not _is_v5_catalog(_catalog(connection), v4_catalogs, expected_catalog) or connection.execute('PRAGMA foreign_key_check').fetchone():
+                    raise IncompatibleDatabaseError("Migration produced an incompatible schema or foreign key violations.")
 
         journal_mode = connection.execute("PRAGMA journal_mode = WAL").fetchone()[0]
         if journal_mode.lower() != "wal":

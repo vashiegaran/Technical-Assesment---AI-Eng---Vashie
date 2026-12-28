@@ -16,6 +16,7 @@ from api.db import read_connection, write_transaction
 from api.llm.usage import usage_scope
 from api.agents.limits import MAX_QUESTION_CHARS
 from api.agents.nodes.persist import create_conversation_and_user_message
+from api.observability import load_agent_traces
 
 
 logger = logging.getLogger(__name__)
@@ -164,6 +165,17 @@ def build_chat_router(database_path, runner_factory=None):
                 "SELECT id,role,content,summary,metadata,created_at FROM messages WHERE conversation_id=? ORDER BY created_at,rowid",
                 (conversation_id,),
             ).fetchall()
+            traces = []
+            for message in rows:
+                if message["role"] != "assistant" or not message["metadata"]:
+                    continue
+                try:
+                    request_id = json.loads(message["metadata"]).get("request_id")
+                except (TypeError, ValueError):
+                    request_id = None
+                if request_id:
+                    traces.extend({"request_id": request_id, **trace}
+                                  for trace in load_agent_traces(connection, request_id))
         messages = []
         for row in rows:
             item = dict(row)
@@ -172,7 +184,8 @@ def build_chat_router(database_path, runner_factory=None):
             except (TypeError, ValueError):
                 item["metadata"] = None
             messages.append(item)
-        return {"id": conversation["id"], "title": conversation["title"], "messages": messages}
+        return {"id": conversation["id"], "title": conversation["title"], "messages": messages,
+            "agent_traces": traces}
 
     @router.delete("/api/conversations/{conversation_id}", status_code=204)
     def delete_conversation(conversation_id: str):

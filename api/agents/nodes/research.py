@@ -77,7 +77,6 @@ def _run_loop(task: Task, context, round_number: int) -> Finding:
 
     claims = _finalize(task, data, context, agent)
     gaps = list(data.gaps)
-    gaps.extend(f"Not found: {item.text}" for item in task.checklist if item.required and not item.met)
     return Finding(task_id=task.id, agent=agent, claims=claims, checklist=task.checklist,
                    gaps=list(dict.fromkeys(gaps)), tool_calls=data.calls, paths=data.paths,
                    events=data.events, counts_by_year=data.counts_by_year, edges=data.edges, round=round_number)

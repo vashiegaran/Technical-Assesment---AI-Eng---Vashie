@@ -68,16 +68,27 @@ class WriterTests(unittest.TestCase):
         self.assertIn("Answer cites [1].", streamed)
         self.assertEqual(result["answer_summary"], "private summary that is longer than twenty chars")
 
-    def test_mock_writer_returns_answer_and_summary_without_marker_in_tokens(self):
+    def test_mock_writer_returns_demo_mode_without_mock_prefix_or_summary_marker(self):
         self.add_source("c1", "a1")
         claim = self.claim("k1", ["c1"], text="Nvidia makes GPUs.")
         self.client.is_mock = True
         result = writer_node({"standalone_question": "What does Nvidia make?", "claims": [claim], "challenges": [],
                               "gaps": [], "findings": []}, self.config)
         streamed = "".join(data["text"] for name, data in self.events if name == "token")
-        self.assertTrue(result["answer"].startswith("[Mock]"))
+        self.assertEqual(result["answer_mode"], "demo")
+        self.assertFalse(result["answer"].startswith("[Mock]"))
         self.assertNotIn(SUMMARY_MARKER, streamed)
         self.assertTrue(result["answer_summary"])
+
+    def test_deadline_fallback_is_marked_separately_from_demo_mode(self):
+        self.add_source("c1", "a1")
+        claim = self.claim("k1", ["c1"], text="Nvidia makes GPUs.")
+        self.context.deadline = 0
+        self.client.is_mock = False
+        result = writer_node({"standalone_question": "What does Nvidia make?", "claims": [claim], "challenges": [],
+                              "gaps": [], "findings": []}, self.config)
+        self.assertEqual(result["answer_mode"], "fallback")
+        self.assertEqual(result["error"], "timeout_partial")
 
     def test_source_cap_and_payload_budget(self):
         claims = []

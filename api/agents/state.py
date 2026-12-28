@@ -40,6 +40,7 @@ class AgentState(TypedDict, total=False):
     sources: list[Source]
     answer: str
     answer_summary: str
+    answer_mode: Literal["llm", "demo", "fallback"]
     gaps: list[str]
     verification: Verification | None
     subgraph: dict | None

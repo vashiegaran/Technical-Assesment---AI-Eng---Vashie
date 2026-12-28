@@ -51,7 +51,9 @@ def _build_subgraph(state: dict, database_path) -> dict:
         node_ids.update(ranked[:max(0, max_nodes - len(node_ids))])
         node_ids = set(list(node_ids)[:max_nodes])
         raw_edges = fetch_edge_rows(connection, entity_ids=node_ids)
-        edges = aggregate_edges(raw_edges)
+        edges = [edge for edge in aggregate_edges(raw_edges)
+             if edge.type not in {entity_by_id.get(edge.source_id, {}).get("type"),
+                          entity_by_id.get(edge.target_id, {}).get("type")}]
     edge_map = {(edge.source_id, edge.target_id, edge.type): edge for edge in edges
                 if edge.source_id in node_ids and edge.target_id in node_ids}
     for edge in path_edges:

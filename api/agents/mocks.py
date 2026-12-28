@@ -214,24 +214,28 @@ def mock_writer_text(claims, challenges, citations: dict[str, list[int]], gaps: 
 	first = usable[0] if usable else None
 	first_cite = citations.get(first.id, [None])[0] if first else None
 	summary = f"{first.text} [{first_cite}]" if first and first_cite is not None else "The archive did not return supported claims."
-	lines = ["[Mock] **Summary** — " + summary, "", "**Key findings**"]
+	lines = ["## Summary\n" + summary, "", "## Key findings"]
 	challenge_by_claim = {item.claim_id: item for item in challenges}
 	for claim in usable[:8]:
+		is_summary_claim = first is not None and claim.id == first.id
+		if is_summary_claim and claim.id not in challenge_by_claim:
+			continue
 		nums = citations.get(claim.id, [])
 		cite_text = "".join(f"[{number}]" for number in nums)
 		detail = f"- {claim.text} {cite_text}".rstrip()
 		challenge = challenge_by_claim.get(claim.id)
 		if challenge and challenge.verdict != "none_found":
 			challenge_nums = citations.get(f"challenge:{claim.id}", [])
-			detail += f" (other explanation: {challenge.note} {''.join(f'[{n}]' for n in challenge_nums)})"
+			detail = f"- Review: {challenge.note} {''.join(f'[{n}]' for n in challenge_nums)}".rstrip() if is_summary_claim else (
+				detail + f" (other explanation: {challenge.note} {''.join(f'[{n}]' for n in challenge_nums)})")
 		lines.append(detail)
 	if timeline_lines:
-		lines.extend(["", "**Timeline**", "| Date | What | Who | Source |", "| --- | --- | --- | --- |"])
+		lines.extend(["", "## Timeline", "| Date | What | Who | Source |", "| --- | --- | --- | --- |"])
 		lines.extend(f"| {line['date']} | {line['what']} | {', '.join(line['who'])} | {''.join(f'[{n}]' for n in line['citations'])} |"
 					 for line in timeline_lines)
 	if gaps:
-		lines.extend(["", "**What the knowledge base does not cover**"])
-		lines.extend(f"- {gap}" for gap in gaps)
+		lines.extend(["", "## Coverage gaps"])
+		lines.extend(f"- {gap.removeprefix('Coverage gap: ').removeprefix('Not found: ')}" for gap in dict.fromkeys(gaps))
 	answer = "\n".join(lines)
 	return answer + "\n" + SUMMARY_MARKER + (first.text if first else "No supported answer was found.")
 

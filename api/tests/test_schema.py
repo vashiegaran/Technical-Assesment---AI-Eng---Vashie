@@ -75,7 +75,7 @@ class SchemaStructureTests(SchemaTestCase):
         self.assertEqual({row[0] for row in tables}, {
             "articles", "chunks", "communities", "entities", "chunk_entities",
             "relationships", "events", "event_entities", "event_sources",
-            "wikidata_cache", "conversations", "messages", "settings",
+            "wikidata_cache", "conversations", "messages", "agent_traces", "settings",
         })
         self.assertEqual(
             self.connection.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall(),
@@ -85,7 +85,7 @@ class SchemaStructureTests(SchemaTestCase):
     def test_schema_is_idempotent(self) -> None:
         self.connection.commit()
         self.connection.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
-        self.assertEqual(self.connection.execute("PRAGMA user_version").fetchone(), (4,))
+        self.assertEqual(self.connection.execute("PRAGMA user_version").fetchone(), (5,))
         self.assertEqual(self.connection.execute("PRAGMA foreign_keys").fetchone(), (1,))
         self.assertEqual(self.connection.execute("SELECT count(*) FROM articles").fetchone(), (1,))
 
@@ -96,7 +96,7 @@ class SchemaStructureTests(SchemaTestCase):
         self.assertEqual({row[0] for row in indexes}, {
             "idx_articles_status", "idx_chunks_article", "idx_chunk_entities_entity",
             "idx_rel_source", "idx_rel_target", "idx_rel_chunk", "idx_entities_community",
-            "idx_messages_conversation", "idx_events_date", "idx_event_entities_entity",
+            "idx_messages_conversation", "idx_agent_traces_request", "idx_events_date", "idx_event_entities_entity",
             "idx_event_sources_chunk", "idx_articles_normalized_url",
         })
 

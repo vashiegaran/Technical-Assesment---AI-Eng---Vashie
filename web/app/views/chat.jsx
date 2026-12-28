@@ -2,16 +2,10 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { ArrowUp, CircleStop, FileText, Plus } from 'lucide-react';
+import MarkdownAnswer from '../components/common/markdown-answer';
+import ChatGraph from '../components/common/chat-graph';
+import ChatSources from '../components/common/chat-sources';
 import './chat.module.css';
-
-function safeUrl(value) {
-  try {
-    const url = new URL(value);
-    return ['http:', 'https:'].includes(url.protocol) ? url.href : null;
-  } catch {
-    return null;
-  }
-}
 
 export default function ChatView({ api, online, initialConversationId, onNew }) {
   const [question, setQuestion] = useState('');
@@ -31,12 +25,17 @@ export default function ChatView({ api, online, initialConversationId, onNew }) 
       .then((data) => {
         const turns = [];
         for (const message of data.messages || []) {
-          if (message.role === 'user') turns.push({ question: message.content, answer: '', sources: [], metadata: null, streaming: false });
+          if (message.role === 'user') turns.push({ question: message.content, answer: '', sources: [], metadata: null, traces: [], streaming: false });
           else if (message.role === 'assistant' && turns.length) {
-            turns[turns.length - 1].answer = message.content;
+            turns[turns.length - 1].answer = message.content.replace(/^\[Mock\]\s*/, '');
             turns[turns.length - 1].sources = Array.isArray(message.metadata?.sources) ? message.metadata.sources : [];
             turns[turns.length - 1].metadata = message.metadata || null;
+            turns[turns.length - 1].answerMode = message.metadata?.answer_mode
+              || (message.content.startsWith('[Mock]') ? 'demo' : 'llm');
           }
+        }
+        for (const turn of turns) {
+          turn.traces = (data.agent_traces || []).filter((trace) => trace.request_id === turn.metadata?.request_id);
         }
         setMessages(turns);
         setConversationId(initialConversationId);
@@ -58,7 +57,7 @@ export default function ChatView({ api, online, initialConversationId, onNew }) 
     activeController.current = controller;
     const turnIndex = messages.length;
     setMessages((previous) => [...previous, { question: text, answer: '', sources: [], plan: [], findings: [],
-      challenges: [], verification: null, subgraph: null, timeline: null, streaming: true }]);
+      challenges: [], verification: null, subgraph: null, timeline: null, traces: [], streaming: true }]);
     try {
       const response = await fetch(`${api}/api/query/stream`, {
         method: 'POST',
@@ -98,7 +97,8 @@ export default function ChatView({ api, online, initialConversationId, onNew }) 
           updateTurn(turnIndex, (turn) => ({ ...turn, answer: data.answer || turn.answer,
             sources: data.sources || turn.sources, plan: data.plan || turn.plan,
             verification: data.verification || turn.verification, subgraph: data.subgraph || turn.subgraph,
-            timeline: data.timeline || turn.timeline, metadata: data, streaming: false }));
+            timeline: data.timeline || turn.timeline, traces: data.agent_traces || [], answerMode: data.answer_mode || 'llm',
+            metadata: data, streaming: false }));
         } else if (name === 'error') {
           setError(data.message || 'The question could not be completed.');
         }
@@ -124,7 +124,8 @@ export default function ChatView({ api, online, initialConversationId, onNew }) 
 
   return <section className="panel chat-panel">
     <div className="panel-heading"><div><div className="eyebrow muted">RESEARCH ASSISTANT</div><h2>Conversation</h2></div><button className="text-button" onClick={() => { setMessages([]); setConversationId(null); setQuestion(''); setError(''); onNew(); }} disabled={busy}><Plus size={15} /> New conversation</button></div>
-    <div className="chat-messages" aria-live="polite">{messages.length === 0 ? <div className="chat-empty"><div className="empty-icon"><FileText size={19} /></div><strong>Start with a question</strong><p>Answers and supporting sources will appear here.</p></div> : messages.map((message, index) => <article className="chat-turn" key={`${index}-${message.question}`}><div className="chat-question"><span>YOU</span><p>{message.question}</p></div><div className="chat-answer"><span>ASSISTANT {message.route && <b className="chat-route">{message.route}</b>}</span>{message.standalone && message.standalone !== message.question && <p className="chat-interpreted">Interpreted as: {message.standalone}</p>}{message.assumptions?.map((assumption) => <p className="chat-interpreted" key={assumption}>{assumption}</p>)}<p>{message.answer}</p>{message.streaming && progress.length > 0 && <ol className="chat-progress" aria-label="Research progress">{progress.map((item, itemIndex) => <li key={`${item.node}-${itemIndex}`} className={`chat-progress-${item.status}`}><span>{item.node.replaceAll('_', ' ')}</span><small>{item.status}{item.elapsed_ms ? ` · ${item.elapsed_ms} ms` : ''}</small></li>)}</ol>}{message.plan?.length > 0 && <details className="chat-plan"><summary>Research plan ({message.plan.length})</summary>{message.plan.map((task) => <div className="chat-task" key={task.id}><strong>{task.id} · {task.agent} · {task.kind}</strong><p>{task.question}</p>{task.checklist?.map((item) => <small key={item.id}>{item.met ? '✓' : '○'} {item.text}</small>)}</div>)}</details>}{message.challenges?.map((challenge, challengeIndex) => <p className="chat-challenge" key={`${challenge.claim_id}-${challengeIndex}`}>Review: {challenge.verdict.replaceAll('_', ' ')} · {challenge.note}</p>)}{message.verification && <small className="chat-verification">Evidence check: {Math.round(message.verification.faithfulness * 100)}% supported</small>}{message.timeline?.events?.length > 0 && <div className="chat-timeline"><strong>Timeline</strong>{message.timeline.events.map((event) => <div key={`${event.date}-${event.what}`}><time>{event.date}</time><span>{event.what}</span></div>)}</div>}{message.subgraph?.edges?.length > 0 && <div className="chat-paths"><strong>Graph relationships</strong>{message.subgraph.edges.map((edge, edgeIndex) => <div key={`${edge.source}-${edge.target}-${edge.type}-${edgeIndex}`}>{edge.source_name} —{edge.type}→ {edge.target_name}{edge.on_path ? ' · path' : ''}</div>)}</div>}{message.sources.length > 0 && <div className="source-list"><strong>Sources</strong>{message.sources.map((source, sourceIndex) => { const url = safeUrl(source.url); return <div className="source-item" key={`${source.n || sourceIndex}-${source.title || ''}`}><span className="source-number">{source.n || sourceIndex + 1}</span><div>{url ? <a href={url} target="_blank" rel="noopener noreferrer">{source.title || 'Source'}</a> : <strong>{source.title || 'Source'}</strong>}{source.publisher && <small>{source.publisher}</small>}{source.snippet && <p>{source.snippet}</p>}</div></div>; })}</div>}</div></article>)}{busy && <p className="chat-waiting">Researching the archive...</p>}</div>
+    <div className="chat-messages" aria-live="polite">{messages.length === 0 ? <div className="chat-empty"><div className="empty-icon"><FileText size={19} /></div><strong>Start with a question</strong><p>Answers and supporting sources will appear here.</p></div> : messages.map((message, index) => <article className="chat-turn" key={`${index}-${message.question}`}><div className="chat-question"><span>YOU</span><p>{message.question}</p></div><div className="chat-answer"><span>ASSISTANT {message.route && <b className="chat-route">{message.route}</b>}</span>{message.standalone && message.standalone !== message.question && <p className="chat-interpreted">Interpreted as: {message.standalone}</p>}{message.assumptions?.map((assumption) => <p className="chat-interpreted" key={assumption}>{assumption}</p>)}{message.answerMode === 'demo' && <p className="chat-answer-notice">Demo response · the configured provider is Mock</p>}{message.answerMode === 'fallback' && <p className="chat-answer-notice" role="status">Fallback response · the model answer could not be completed</p>}<MarkdownAnswer content={message.answer} sources={message.sources} /><ChatGraph graph={message.subgraph} />{message.streaming && progress.length > 0 && <ol className="chat-progress" aria-label="Research progress">{progress.map((item, itemIndex) => <li key={`${item.node}-${itemIndex}`} className={`chat-progress-${item.status}`}><span>{item.node.replaceAll('_', ' ')}</span><small>{item.status}{item.elapsed_ms ? ` · ${item.elapsed_ms} ms` : ''}</small></li>)}</ol>}{message.plan?.length > 0 && <details className="chat-plan"><summary>Research plan ({message.plan.length})</summary>{message.plan.map((task) => <div className="chat-task" key={task.id}><strong>{task.id} · {task.agent} · {task.kind}</strong><p>{task.question}</p>{task.checklist?.map((item) => <small key={item.id}>{item.met ? '✓' : '○'} {item.text}</small>)}</div>)}</details>}{message.challenges?.map((challenge, challengeIndex) => <p className="chat-challenge" key={`${challenge.claim_id}-${challengeIndex}`}>Review: {challenge.verdict.replaceAll('_', ' ')} · {challenge.note}</p>)}{message.verification && <small className="chat-verification">Evidence check: {Math.round(message.verification.faithfulness * 100)}% supported</small>}{message.timeline?.events?.length > 0 && <div className="chat-timeline"><strong>Timeline</strong>{message.timeline.events.map((event) => <div key={`${event.date}-${event.what}`}><time>{event.date}</time><span>{event.what}</span></div>)}</div>}{message.subgraph?.edges?.length > 0 && <details className="chat-paths"><summary>Relationship details ({message.subgraph.edges.length})</summary>{message.subgraph.edges.map((edge, edgeIndex) => <div key={`${edge.source}-${edge.target}-${edge.type}-${edgeIndex}`}>{edge.source_name} —{edge.type}→ {edge.target_name}{edge.on_path ? ' · path' : ''}</div>)}</details>}{message.sources.length > 0 && <ChatSources sources={message.sources} />}{message.traces?.length > 0 && <details className="chat-traces"><summary>Agent observability ({message.traces.length} steps)</summary>{message.traces.map((trace) => <details className="chat-trace" key={`${trace.sequence}-${trace.node}`}><summary><span>{trace.node.replaceAll('_', ' ')}</span><small>{trace.status}{trace.elapsed_ms != null ? ` · ${trace.elapsed_ms} ms` : ''}{trace.error_code ? ` · ${trace.error_code}` : ''}</small></summary><div className="chat-trace-payload"><strong>Input</strong><pre>{JSON.stringify(trace.input, null, 2)}</pre><strong>Output</strong><pre>{trace.output == null ? 'No output recorded' : JSON.stringify(trace.output, null, 2)}</pre></div></details>)}</details>}
+    </div></article>)}{busy && <p className="chat-waiting">Researching the archive...</p>}</div>
     {error && <div className="chat-error" role="alert">{error}</div>}
     <form className="chat-form" onSubmit={submit}><label htmlFor="chat-question" className="sr-only">Question</label><textarea id="chat-question" placeholder={online ? 'Ask about your documents...' : 'Connect the API to ask a question'} value={question} onChange={(event) => setQuestion(event.target.value)} maxLength={1000} disabled={!online || busy} rows={2} />{busy ? <button className="send-button" type="button" title="Stop response" aria-label="Stop response" onClick={stop}><CircleStop size={18} /></button> : <button className="send-button" type="submit" title="Send question" aria-label="Send question" disabled={!online || !question.trim()}><ArrowUp size={18} /></button>}</form>
   </section>;

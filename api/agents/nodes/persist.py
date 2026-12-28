@@ -40,6 +40,7 @@ def save_node(state: dict, config: dict) -> dict:
         "original_question": state.get("question"), "standalone_question": state.get("standalone_question"),
         "assumptions": state.get("assumptions", []), "route": state.get("route"),
         "simple_kind": state.get("simple_kind"), "escalated": state.get("escalated", False),
+        "answer_mode": state.get("answer_mode", "llm"),
         "requested_format": state.get("requested_format", "default"),
         "entities": [{"name": name} for name in state.get("entities", [])],
         "plan": [item.model_dump() if hasattr(item, "model_dump") else item for item in state.get("plan", [])],
@@ -60,10 +61,11 @@ def save_node(state: dict, config: dict) -> dict:
     return {"assistant_message_id": message_id}
 
 
-def save_error_message(database_path, conversation_id: str, partial_answer: str | None, error: str) -> str:
+def save_error_message(database_path, conversation_id: str, partial_answer: str | None, error: str,
+                       request_id: str | None = None) -> str:
     message_id = str(uuid4())
     content = partial_answer or "Sorry, I could not complete this request."
-    metadata = json.dumps({"error": error}, ensure_ascii=False)
+    metadata = json.dumps({"error": error, "request_id": request_id}, ensure_ascii=False)
     with write_transaction(database_path) as connection:
         connection.execute(
             "INSERT INTO messages (id,conversation_id,role,content,summary,metadata) VALUES (?,?,'assistant',?,?,?)",

@@ -22,7 +22,7 @@ def reviewer_node(state: dict, config: dict) -> dict:
     tasks_by_id = {task.id: task for task in plan}
     unmet_items = [(tasks_by_id.get(_task_id(item.id)), item) for item in checklist_items
                    if item.required and not item.met]
-    unmet = [f"{task.question}: {item.text}" for task, item in unmet_items if task]
+    unmet = list(dict.fromkeys(f"Coverage gap: {item.text}" for _task, item in unmet_items))
     retryable = [(task, item) for task, item in unmet_items if task and _is_retryable(item.rule)]
     unsupported = {claim.id for claim in claims if not claim.source_keys}
 

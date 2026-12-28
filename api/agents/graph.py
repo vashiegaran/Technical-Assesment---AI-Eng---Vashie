@@ -19,6 +19,7 @@ from api.agents.nodes.views import views_node
 from api.agents.nodes.writer import writer_node
 from api.agents.state import AgentState
 from api.llm.usage import usage_scope
+from api.observability import trace_state
 
 
 def traced_node(name):
@@ -29,21 +30,36 @@ def traced_node(name):
             if context.is_cancelled():
                 raise CancelledRequest()
             started = time.monotonic()
+            input_value = trace_state(state)
+            status = "completed"
+            output_value = None
+            error_code = None
             context.emit("progress", {"node": name, "status": "started"})
             try:
                 with usage_scope(context.ledger):
                     result = function(state, config)
+                output_value = result
                 if name == "intent":
                     budget = DEADLINE_COMPLEX_S if result.get("route") == "complex" else DEADLINE_SIMPLE_S
                     context.deadline = min(context.deadline, time.monotonic() + budget)
+                elif name == "simple_retrieve" and result.get("escalated"):
+                    context.deadline = time.monotonic() + DEADLINE_COMPLEX_S
             except CancelledRequest:
+                status = "cancelled"
+                error_code = "CancelledRequest"
                 context.emit("progress", {"node": name, "status": "skipped", "detail": "Request cancelled."})
                 raise
-            except Exception:
+            except Exception as error:
+                status = "failed"
+                error_code = type(error).__name__
                 elapsed = round((time.monotonic() - started) * 1000)
                 context.node_timings[name] = elapsed
                 context.emit("progress", {"node": name, "status": "failed", "elapsed_ms": elapsed})
                 raise
+            finally:
+                elapsed = round((time.monotonic() - started) * 1000)
+                context.add_agent_trace(node=name, status=status, input_value=input_value,
+                                        output_value=output_value, elapsed_ms=elapsed, error_code=error_code)
             elapsed = round((time.monotonic() - started) * 1000)
             context.node_timings[name] = elapsed
             context.emit("progress", {"node": name, "status": "completed", "elapsed_ms": elapsed})

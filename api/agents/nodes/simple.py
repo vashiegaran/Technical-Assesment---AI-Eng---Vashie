@@ -26,6 +26,10 @@ class _SummarizeResponse(BaseModel):
     gaps: list[str] = Field(default_factory=list)
 
 
+_ENTITY_TYPE_RELATIONS = frozenset({"COMPANY", "PERSON", "PRODUCT", "TECHNOLOGY", "ORGANIZATION",
+                                    "LOCATION", "EVENT", "POLICY"})
+
+
 def simple_retrieve_node(state: dict, config: dict) -> dict:
     context = request_context_from_config(config)
     question = state["standalone_question"]
@@ -96,7 +100,7 @@ def simple_retrieve_node(state: dict, config: dict) -> dict:
     evidence_handles = [context.evidence.add(source) for source in selected]
     escalated = bool(
         not state.get("escalated") and kind != "global"
-        and (count_good_sources(selected) < 2 or state.get("unlinked_entities"))
+        and (count_good_sources(selected) == 0 or state.get("unlinked_entities"))
     )
     result = {
         "context": selected,
@@ -206,12 +210,16 @@ def _simple_subgraph(paths, edges):
         for node in paths[0].nodes:
             nodes.append({"id": node.id, "name": node.name, "type": node.type})
         for edge in paths[0].edges:
+            if edge.type.upper() in _ENTITY_TYPE_RELATIONS:
+                continue
             links.append({"source": edge.source_id, "target": edge.target_id, "source_name": edge.source_name,
                           "target_name": edge.target_name, "type": edge.type, "confidence": edge.confidence,
                           "on_path": True, "undated": edge.undated})
     else:
         seen = set()
         for edge in edges:
+            if edge.type.upper() in _ENTITY_TYPE_RELATIONS:
+                continue
             for entity_id, name in ((edge.source_id, edge.source_name), (edge.target_id, edge.target_name)):
                 if entity_id not in seen:
                     seen.add(entity_id)

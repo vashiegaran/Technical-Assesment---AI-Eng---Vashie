@@ -16,6 +16,7 @@ from api.llm.call_log import CallLog
 from api.llm.mock import MockClient
 from api.llm.providers.base import Provider, ProviderResult
 from api.llm.usage import UsageRecord, calculate_cost, current_ledger
+from api.observability import MAX_OBSERVATION_CHARS, observation_json
 
 Model = TypeVar("Model", bound=BaseModel)
 Role = Literal["fast", "strong"]
@@ -81,13 +82,17 @@ class ProviderClient:
     def _record(
         self, *, node: str, model: str, role: Role, start: float, attempts: int,
         tokens_in: int | None, tokens_out: int | None, status: str, error: str | None,
+        input_payload: dict | None = None, output_payload=None,
     ) -> None:
         elapsed = round((time.monotonic() - start) * 1000)
         cost = calculate_cost(model, tokens_in, tokens_out)
         ledger = current_ledger()
         if ledger is not None:
-            ledger.add(UsageRecord(node, model, tokens_in, tokens_out, elapsed, cost))
-        self.call_log.write({
+            input_json = observation_json({"system": input_payload.get("system"), "user": input_payload.get("user")}) if input_payload else None
+            output_json = observation_json(output_payload) if output_payload is not None else None
+            ledger.add(UsageRecord(node, model, tokens_in, tokens_out, elapsed, cost,
+                                   input_json, output_json, status, error))
+        entry = {
             "request_id": ledger.request_id if ledger else None,
             "conversation_id": ledger.conversation_id if ledger else None,
             "task_id": ledger.task_id if ledger else None,
@@ -96,7 +101,12 @@ class ProviderClient:
             "kind": "llm", "node": node, "provider": self.provider_name, "model": model,
             "role": role, "tokens_in": tokens_in, "tokens_out": tokens_out, "ms": elapsed,
             "cost_usd": cost, "status": status, "attempts": attempts, "error": error,
-        })
+        }
+        if input_payload is not None:
+            entry["input"] = json.loads(observation_json(input_payload))
+        if output_payload is not None:
+            entry["output"] = json.loads(observation_json(output_payload))
+        self.call_log.write(entry)
 
     def _generate(
         self, *, role: Role, system: str, user: str, node: str,
@@ -150,7 +160,8 @@ class ProviderClient:
             self._record(
                 node=node, model=model, role=role, start=start, attempts=attempts,
                 tokens_in=result.tokens_in if result else None, tokens_out=result.tokens_out if result else None,
-                status=status, error=error_code,
+                status=status, error=error_code, input_payload={"system": system, "user": user},
+                output_payload=result.content if result else None,
             )
 
     def json(self, *, role: Role, system: str, user: str, schema: type[Model], node: str) -> Model:
@@ -170,6 +181,7 @@ class ProviderClient:
         tokens_in = tokens_out = None
         status, error_code = "failed", "provider_error"
         delivered = False
+        observed_output = ""
         try:
             retrying = Retrying(
                 stop=stop_after_attempt(3), wait=wait_exponential(multiplier=1, min=1, max=8),
@@ -187,6 +199,8 @@ class ProviderClient:
                             if chunk.tokens_out is not None:
                                 tokens_out = chunk.tokens_out
                             if chunk.text:
+                                if len(observed_output) < MAX_OBSERVATION_CHARS:
+                                    observed_output += chunk.text[:MAX_OBSERVATION_CHARS - len(observed_output)]
                                 delivered = True
                                 yield chunk.text
             status, error_code = ("retried" if attempts > 1 else "ok"), None
@@ -197,6 +211,7 @@ class ProviderClient:
             self._record(
                 node=node, model=model, role=role, start=start, attempts=attempts,
                 tokens_in=tokens_in, tokens_out=tokens_out, status=status, error=error_code,
+                input_payload={"system": system, "user": user}, output_payload=observed_output,
             )
 
 

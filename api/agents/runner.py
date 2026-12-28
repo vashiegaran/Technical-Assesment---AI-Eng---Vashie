@@ -1,11 +1,12 @@
 from datetime import date
 import json
+import logging
 import queue
 import time
 from threading import Event, Thread
 from uuid import uuid4
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from api.agents.context import RequestContext
 from api.agents.context import CancelledRequest
@@ -18,11 +19,13 @@ from api.config import DATABASE_PATH
 from api.db import read_connection
 from api.llm.client import create_client
 from api.llm.usage import UsageLedger, usage_scope
+from api.observability import persist_agent_traces
 from api.tools.common import ToolContext
 from api.tools.models import default_models
 
 
 _COMPILED_GRAPH = None
+logger = logging.getLogger(__name__)
 
 
 class QueryResponse(BaseModel):
@@ -35,6 +38,7 @@ class QueryResponse(BaseModel):
     simple_kind: str | None = None
     escalated: bool = False
     answer: str
+    answer_mode: str = "llm"
     sources: list[dict]
     plan: list[dict]
     claims: list[dict]
@@ -45,6 +49,7 @@ class QueryResponse(BaseModel):
     gaps: list[str]
     verification: dict | None = None
     metrics: dict
+    agent_traces: list[dict] = Field(default_factory=list)
 
 
 def compiled_graph():
@@ -89,17 +94,28 @@ def run_query(app_state, request, emit, cancelled: Event | None = None) -> Query
         with usage_scope(ledger):
             final_state = compiled_graph().invoke(initial, {"configurable": {"request_context": request_context}})
     except CancelledRequest:
-        save_error_message(database_path, conversation_id, None, "cancelled")
-        if client and hasattr(client, "close"):
-            client.close()
+        save_error_message(database_path, conversation_id, None, "cancelled", request_id)
         raise
     except Exception:
-        save_error_message(database_path, conversation_id, None, "internal")
-        if client and hasattr(client, "close"):
-            client.close()
+        save_error_message(database_path, conversation_id, None, "internal", request_id)
         raise
-    if client and hasattr(client, "close"):
-        client.close()
+    finally:
+        try:
+            with request_context.trace_lock:
+                for record in ledger.records:
+                    sequence = len(request_context.agent_traces)
+                    request_context.agent_traces.append({
+                        "sequence": sequence, "node": f"llm_{record.node}",
+                        "status": "cancelled" if record.error == "stream_cancelled" else "failed" if record.error else "completed",
+                        "input_json": record.input_json or "{}", "output_json": record.output_json,
+                        "elapsed_ms": record.ms, "error_code": record.error,
+                    })
+            persist_agent_traces(database_path, conversation_id, request_id, request_context.agent_traces)
+        except Exception:
+            logger.exception("Could not persist agent observability traces.")
+        finally:
+            if client and hasattr(client, "close"):
+                client.close()
     elapsed = round((time.monotonic() - started) * 1000)
     records = ledger.records
     token_inputs = sum(record.tokens_in or 0 for record in records)
@@ -117,6 +133,7 @@ def run_query(app_state, request, emit, cancelled: Event | None = None) -> Query
         simple_kind=final_state.get("simple_kind"),
         escalated=final_state.get("escalated", False),
         answer=final_state.get("answer", ""),
+        answer_mode=final_state.get("answer_mode", "demo" if getattr(client, "is_mock", False) else "llm"),
         sources=source_data,
         plan=[item.model_dump() if hasattr(item, "model_dump") else item for item in final_state.get("plan", [])],
         claims=[_claim_public(item, final_state.get("sources", [])) for item in final_state.get("claims", [])],
@@ -132,6 +149,11 @@ def run_query(app_state, request, emit, cancelled: Event | None = None) -> Query
                  "llm_calls": len(records), "tokens_in": token_inputs, "tokens_out": token_outputs,
                  "cost_usd": cost, "tool_calls": len(request_context.tool_calls),
                  "gap_rounds": final_state.get("gap_round", 0)},
+        agent_traces=[{"sequence": trace["sequence"], "node": trace["node"], "status": trace["status"],
+                   "input": json.loads(trace["input_json"]),
+                   "output": json.loads(trace["output_json"]) if trace["output_json"] else None,
+                   "elapsed_ms": trace["elapsed_ms"], "error_code": trace["error_code"]}
+                  for trace in request_context.agent_traces],
     )
     emit("done", response.model_dump())
     return response

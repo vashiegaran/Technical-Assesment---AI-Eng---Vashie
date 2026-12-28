@@ -56,7 +56,7 @@ class LLMClientTests(unittest.TestCase):
         self.assertTrue(client.is_mock)
         self.assertIn("missing", warning)
 
-    def test_retries_transient_error_and_records_usage_without_content(self):
+    def test_retries_transient_error_and_records_bounded_input_and_output(self):
         provider = FakeProvider([TimeoutError("secret error"), ProviderResult("private answer", 20, 10)])
         ledger = UsageLedger(request_id="request-1", conversation_id="chat-1")
         with usage_scope(ledger):
@@ -66,11 +66,23 @@ class LLMClientTests(unittest.TestCase):
         self.assertEqual(len(ledger.records), 1)
         self.assertEqual(ledger.records[0].tokens_in, 20)
         self.assertIsNone(ledger.records[0].cost_usd)
+        self.assertEqual(json.loads(ledger.records[0].input_json),
+                 {"system": "private system", "user": "private question"})
+        self.assertEqual(json.loads(ledger.records[0].output_json), "private answer")
         entry = self.entries()[0]
         self.assertEqual((entry["status"], entry["attempts"], entry["request_id"]), ("retried", 2, "request-1"))
-        self.assertNotIn("private", self.log_path.read_text(encoding="utf-8"))
+        self.assertEqual(entry["input"], {"system": "private system", "user": "private question"})
+        self.assertEqual(entry["output"], "private answer")
         self.assertNotIn("secret error", self.log_path.read_text(encoding="utf-8"))
         self.assertIsNone(current_ledger())
+
+    def test_observability_redacts_credentials_and_reasoning_fields(self):
+        secret = "fake-test-key-value"
+        provider = FakeProvider([ProviderResult('42', 1, 1)])
+        self.client(provider).text(role="strong", system=f"api_key={secret}", user="question", node="extract")
+        entry = self.entries()[0]
+        self.assertEqual(entry["input"]["system"], "api_key=[REDACTED]")
+        self.assertNotIn(secret, self.log_path.read_text(encoding="utf-8"))
 
     def test_validation_failure_makes_one_repair_call(self):
         provider = FakeProvider([ProviderResult('{"value":"bad"}', 4, 2), ProviderResult('{"value":42}', 7, 3)])
@@ -89,7 +101,7 @@ class LLMClientTests(unittest.TestCase):
             self.client(provider).json(role="strong", system="system", user="question", schema=Answer, node="extract")
         self.assertEqual(len(provider.requests), 2)
 
-    def test_extraction_validation_errors_log_response_and_field_without_prompt(self):
+    def test_extraction_validation_errors_log_response_and_field(self):
         provider = FakeProvider([ProviderResult('{"value":"bad"}'), ProviderResult('{}')])
         with usage_scope(UsageLedger(task_id="article-1", step=3)):
             with self.assertRaises(ValueError):
@@ -100,7 +112,8 @@ class LLMClientTests(unittest.TestCase):
         self.assertEqual(entries[0]["validation_errors"][0]["loc"], ["value"])
         self.assertEqual((entries[0]["task_id"], entries[0]["chunk_position"]), ("article-1", 3))
         self.assertNotIn("private document", self.error_path.read_text(encoding="utf-8"))
-        self.assertNotIn("bad", self.log_path.read_text(encoding="utf-8"))
+        self.assertIn("private document", self.log_path.read_text(encoding="utf-8"))
+        self.assertIn('"output":"{\\"value\\":\\"bad\\"}"', self.log_path.read_text(encoding="utf-8"))
 
     def test_stream_retries_only_before_first_text(self):
         provider = FakeProvider(streams=[[TimeoutError("transient")], [ProviderChunk("hello"), ProviderChunk(tokens_in=3, tokens_out=1)]])

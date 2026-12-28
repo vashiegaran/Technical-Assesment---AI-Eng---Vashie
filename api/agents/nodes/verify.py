@@ -92,6 +92,7 @@ def _claim_sentences(answer: str, entities: list[str], claims: list) -> list[str
     result = []
     for line in answer.splitlines():
         stripped = line.strip()
+        stripped = re.sub(r"^(?:[-*+]\s+|\d+[.)]\s+)", "", stripped)
         if not stripped or stripped.startswith("#") or stripped.startswith("|---"):
             continue
         if stripped.startswith("|") and ("Date" in stripped or "Source" in stripped):

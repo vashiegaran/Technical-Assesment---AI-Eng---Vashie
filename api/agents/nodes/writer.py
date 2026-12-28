@@ -97,24 +97,25 @@ def writer_node(state: dict, config: dict) -> dict:
     if context.is_cancelled() or context.time_left() <= 0:
         raw = mock_writer_text(claims, state.get("challenges", []), citations, state.get("gaps", []),
                                payload["timeline_lines"])
-        return {**_stream_and_split(raw, context, fallback=True), "sources": sources, "claims": claims}
+        return {**_stream_and_split(raw, context, fallback=True), "answer_mode": "fallback",
+                "sources": sources, "claims": claims}
     try:
         if getattr(context.client, "is_mock", False):
             raw = mock_writer_text(claims, state.get("challenges", []), citations, state.get("gaps", []),
                                    payload["timeline_lines"])
-            return {**_stream_and_split("[Mock] " + raw.removeprefix("[Mock] "), context),
+            return {**_stream_and_split(raw, context), "answer_mode": "demo",
                     "sources": sources, "claims": claims}
         raw = _consume_stream(context.client.stream(
             role="strong", system=build_system(WRITER_SYSTEM), user=json.dumps(payload, ensure_ascii=False),
             node="agent_writer",
         ), context)
-        return {**_split_answer(raw), "sources": sources, "claims": claims}
+        return {**_split_answer(raw), "answer_mode": "llm", "sources": sources, "claims": claims}
     except Exception:
         raw = mock_writer_text(claims, state.get("challenges", []), citations, state.get("gaps", []),
                                payload["timeline_lines"])
         result = _stream_and_split(raw, context, fallback=True)
         result["error"] = "writer_fallback"
-        return {**result, "sources": sources, "claims": claims}
+        return {**result, "answer_mode": "fallback", "sources": sources, "claims": claims}
 
 
 def _consume_stream(chunks, context) -> str:

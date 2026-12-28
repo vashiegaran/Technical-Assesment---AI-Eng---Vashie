@@ -136,6 +136,21 @@ CREATE TABLE IF NOT EXISTS messages (
     created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
+CREATE TABLE IF NOT EXISTS agent_traces (
+    id              TEXT PRIMARY KEY NOT NULL,
+    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    request_id      TEXT NOT NULL,
+    sequence        INTEGER NOT NULL CHECK (sequence >= 0),
+    node            TEXT NOT NULL,
+    status          TEXT NOT NULL CHECK (status IN ('completed','failed','cancelled')),
+    input_json      TEXT NOT NULL,
+    output_json     TEXT,
+    elapsed_ms      INTEGER CHECK (elapsed_ms IS NULL OR elapsed_ms >= 0),
+    error_code      TEXT,
+    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    UNIQUE (request_id, sequence)
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key    TEXT PRIMARY KEY NOT NULL,
     value  TEXT NOT NULL
@@ -150,10 +165,11 @@ CREATE INDEX IF NOT EXISTS idx_rel_target             ON relationships(target_id
 CREATE INDEX IF NOT EXISTS idx_rel_chunk              ON relationships(chunk_id);
 CREATE INDEX IF NOT EXISTS idx_entities_community     ON entities(community_id);
 CREATE INDEX IF NOT EXISTS idx_messages_conversation  ON messages(conversation_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_agent_traces_request ON agent_traces(request_id, sequence);
 CREATE INDEX IF NOT EXISTS idx_events_date            ON events(date);
 CREATE INDEX IF NOT EXISTS idx_event_entities_entity  ON event_entities(entity_id, event_id);
 CREATE INDEX IF NOT EXISTS idx_event_sources_chunk    ON event_sources(chunk_id);
 
-PRAGMA user_version = 4;
+PRAGMA user_version = 5;
 
 COMMIT;

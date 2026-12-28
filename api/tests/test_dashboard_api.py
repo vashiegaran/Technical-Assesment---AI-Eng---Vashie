@@ -132,7 +132,8 @@ class DashboardApiTests(unittest.TestCase):
     def test_capabilities_and_invalid_queries(self) -> None:
         capabilities = self.client.get("/api/health").json()["capabilities"]
         self.assertTrue(capabilities["upload"])
-        self.assertFalse(capabilities["query"])
+        self.assertTrue(capabilities["query"])
+        self.assertTrue(capabilities["history"])
         for query in ("?status=unknown", "?limit=0", "?offset=-1"):
             with self.subTest(query=query):
                 self.assertEqual(self.client.get(f"/api/documents{query}").status_code, 422)
@@ -192,13 +193,14 @@ class DashboardApiTests(unittest.TestCase):
                 "INSERT INTO entities (id, name, normalized_name, type) VALUES (?, ?, ?, ?)",
                 [("amd", "AMD", "amd", "COMPANY"), ("malaysia", "Malaysia", "malaysia", "LOCATION")],
             )
-            connection.execute(
+            connection.executemany(
                 "INSERT INTO relationships (id, source_id, target_id, type, confidence, source) VALUES (?, ?, ?, ?, ?, ?)",
-                ("edge", "amd", "malaysia", "OPERATES_IN", 0.8, "wikidata"),
+                [("edge", "amd", "malaysia", "OPERATES_IN", 0.8, "wikidata"),
+                 ("bad-edge", "amd", "malaysia", "LOCATION", 0.7, "wikidata")],
             )
         response = self.client.get("/api/graph")
         self.assertEqual(response.status_code, 200)
         graph = response.json()
         self.assertEqual({node["id"] for node in graph["nodes"]}, {"amd", "malaysia"})
-        self.assertEqual(graph["links"][0]["types"], ["OPERATES_IN"])
+        self.assertEqual([link["types"] for link in graph["links"]], [["OPERATES_IN"]])
         self.assertEqual(graph["links"][0]["confidence"], 0.8)

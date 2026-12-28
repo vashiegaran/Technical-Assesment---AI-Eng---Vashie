@@ -52,7 +52,9 @@ class MockAgentTests(unittest.TestCase):
         challenge = Challenge(claim_id="k1", verdict="alternative_explanation", evidence_keys=["c77"],
                               note="Another cause was reported.", searches_run=1)
         output = mock_writer_text([claim], [challenge], {"k1": [1], "challenge:k1": [2]}, ["No 2024 events"])
-        self.assertTrue(output.startswith("[Mock]"))
+        self.assertTrue(output.startswith("## Summary"))
+        self.assertNotIn("[Mock]", output)
+        self.assertEqual(output.count("Nvidia deployment [1]"), 1)
         self.assertIn("<<<SUMMARY>>>", output)
         self.assertIn("[2]", output)
         self.assertEqual("".join(stream_words("one two", delay=0)), "one two")

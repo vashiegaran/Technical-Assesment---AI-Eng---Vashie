@@ -41,7 +41,7 @@ def get_health(*, database_path: Path = DATABASE_PATH) -> dict:
     return {
         "status": "ok", "provider": provider["value"] if provider else None,
         "counts": counts, "queue": queue,
-        "capabilities": {"upload": True, "graph": True, "query": False, "history": False, "settings": False},
+        "capabilities": {"upload": True, "graph": True, "query": True, "history": True, "settings": False},
     }
 
 
@@ -116,6 +116,7 @@ def get_graph(*, database_path: Path = DATABASE_PATH, limit: int = 300) -> dict:
             (limit,),
         ).fetchall()
         nodes = [dict(row) for row in rows]
+        entity_types = {node["id"]: node["type"] for node in nodes}
         for node in nodes:
             cached = connection.execute("SELECT payload FROM wikidata_cache WHERE query = ? AND wikidata_id = ?", (f"entity:{node['id']}", node["wikidata_id"])).fetchone()
             if cached and cached["payload"]:
@@ -130,6 +131,8 @@ def get_graph(*, database_path: Path = DATABASE_PATH, limit: int = 300) -> dict:
             "FROM relationships GROUP BY source_id, target_id, type"
         ):
             if row["source_id"] in ids and row["target_id"] in ids:
+                if row["type"] in {entity_types[row["source_id"]], entity_types[row["target_id"]]}:
+                    continue
                 links.append({"source": row["source_id"], "target": row["target_id"], "types": [row["type"]],
                               "weight": row["weight"], "confidence": row["confidence"]})
         communities = []

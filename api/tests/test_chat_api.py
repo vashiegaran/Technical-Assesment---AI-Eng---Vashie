@@ -46,13 +46,19 @@ class ChatApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         result = response.json()
         self.assertEqual(result["route"], "simple", result)
-        self.assertTrue(result["answer"].startswith("[Mock]"))
+        self.assertEqual(result["answer_mode"], "demo")
         self.assertTrue(result["sources"])
         self.assertTrue(result["message_id"])
+        self.assertTrue(result["agent_traces"])
+        self.assertIn("question", result["agent_traces"][0]["input"])
+        self.assertNotIn("input_json", result["agent_traces"][0])
         conversation_id = result["conversation_id"]
         messages = self.client.get(f"/api/conversations/{conversation_id}").json()["messages"]
         self.assertEqual([item["role"] for item in messages], ["user", "assistant"])
         self.assertNotIn("reasoning", str(messages[1]["metadata"]))
+        conversation = self.client.get(f"/api/conversations/{conversation_id}").json()
+        self.assertTrue(conversation["agent_traces"])
+        self.assertTrue(any(trace["output"] for trace in conversation["agent_traces"]))
         self.assertTrue(all(isinstance(citation, int) for claim in result["claims"] for citation in claim["cites"]))
 
     def test_complex_query_runs_multi_agent_plan(self):
@@ -64,7 +70,7 @@ class ChatApiTests(unittest.TestCase):
         self.assertEqual(result["route"], "complex")
         self.assertTrue(result["plan"])
         self.assertTrue(result["claims"])
-        self.assertTrue(result["answer"].startswith("[Mock]"))
+        self.assertEqual(result["answer_mode"], "demo")
 
     def test_validation_unknown_conversation_and_modes(self):
         for body in ({"question": " "}, {"question": "x" * 1001}, {"question": "valid", "mode": "hybrid"}):

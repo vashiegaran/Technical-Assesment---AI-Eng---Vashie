@@ -6,7 +6,7 @@ from threading import Event
 
 from api.agents.context import RequestContext
 from api.agents.evidence import EvidenceStore
-from api.agents.graph import build_graph
+from api.agents.graph import build_graph, traced_node
 from api.agents.types import (
     ClaimFlag,
     FinalClaim,
@@ -139,8 +139,15 @@ class GraphWiringTests(unittest.TestCase):
         self.assertTrue(result["plan"])
         self.assertTrue(result["findings"])
         self.assertIn("reviewer", self.context.node_timings)
-        self.assertTrue(result["answer"].startswith("[Mock]"))
+        self.assertEqual(result["answer_mode"], "demo")
         self.assertIsNotNone(result["verification"])
+
+    def test_simple_retrieval_escalation_renews_complex_deadline(self):
+        self.context.deadline = 1
+        previous = self.context.deadline
+        wrapped = traced_node("simple_retrieve")(lambda _state, _config: {"escalated": True})
+        wrapped({}, {"configurable": {"request_context": self.context}})
+        self.assertGreater(self.context.deadline, previous)
 
     def test_three_specialists_fan_out_and_complete_complex_answer(self):
         self.context.conversation_id = self._conversation()

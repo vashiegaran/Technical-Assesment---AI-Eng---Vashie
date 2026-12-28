@@ -8,6 +8,7 @@ from api.llm.client import LLMClient
 
 
 EntityType = Literal["COMPANY", "PERSON", "PRODUCT", "TECHNOLOGY", "ORGANIZATION", "LOCATION", "EVENT", "POLICY"]
+_ENTITY_TYPE_NAMES = frozenset(EntityType.__args__)
 
 
 class ExtractedEntity(BaseModel):
@@ -61,7 +62,7 @@ def _sanitize(extraction: ChunkExtraction) -> ChunkExtraction:
         source = names.get(_entity_key(relation.source))
         target = names.get(_entity_key(relation.target))
         relation_type = re.sub(r"[^A-Z0-9]+", "_", relation.type.upper()).strip("_")
-        if source and target and source != target and relation_type:
+        if source and target and source != target and relation_type and relation_type not in _ENTITY_TYPE_NAMES:
             relationships.append(relation.model_copy(update={"source": source, "target": target, "type": relation_type}))
 
     events = []

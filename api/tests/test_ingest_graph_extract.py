@@ -35,6 +35,7 @@ class GraphExtractionTests(unittest.TestCase):
             entities=entities,
             relationships=[
                 ExtractedRelationship(source="entity 0", target="Entity 1", type="partners with", description="", confidence=0.9),
+                ExtractedRelationship(source="Entity 0", target="Entity 1", type="LOCATION", description="Bad predicate", confidence=0.9),
                 ExtractedRelationship(source="Entity 0", target="Low", type="related", description="", confidence=0.5),
                 ExtractedRelationship(source="Entity 0", target="Entity 0", type="related", description="", confidence=0.5),
             ],

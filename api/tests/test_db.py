@@ -21,7 +21,7 @@ class DatabaseInitializationTests(unittest.TestCase):
         with read_connection(self.database_path) as connection:
             self.assertEqual(connection.execute("PRAGMA journal_mode").fetchone()[0], "wal")
             self.assertEqual(connection.execute("PRAGMA foreign_keys").fetchone()[0], 1)
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
             settings = dict(connection.execute("SELECT key, value FROM settings").fetchall())
             self.assertEqual(settings, default_settings("mock"))
 
@@ -51,10 +51,26 @@ class DatabaseInitializationTests(unittest.TestCase):
         initialize_database(self.database_path, environment={})
         initialize_database(self.database_path, environment={})
         with read_connection(self.database_path) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 4)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
             self.assertEqual(tuple(connection.execute("SELECT id, ingestion_stage, deletion_requested, upload_owned FROM articles").fetchone()), ('a', None, 0, 0))
             self.assertEqual(connection.execute("SELECT article_id FROM chunks").fetchone()[0], 'a')
             self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+    def test_v4_migration_adds_agent_trace_store(self) -> None:
+        from api.db import _v4_schema
+
+        self.database_path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.database_path)) as connection:
+            connection.executescript(_v4_schema(SCHEMA_PATH.read_text(encoding="utf-8")))
+            connection.execute("INSERT INTO conversations (id, title) VALUES ('conversation', 'Trace test')")
+            connection.commit()
+        initialize_database(self.database_path, environment={})
+        with read_connection(self.database_path) as connection:
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 5)
+            self.assertIsNotNone(connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='agent_traces'"
+            ).fetchone())
+            self.assertEqual(connection.execute("SELECT title FROM conversations").fetchone()[0], "Trace test")
 
     def test_rebuilt_v3_catalog_migrates_and_v4_failure_rolls_back(self) -> None:
         from api.db import _migrate_v3, _v3_schema
@@ -82,7 +98,7 @@ class DatabaseInitializationTests(unittest.TestCase):
         initialize_database(self.database_path, environment={})
         initialize_database(self.database_path, environment={})
         with read_connection(self.database_path) as connection:
-            self.assertEqual(connection.execute('PRAGMA user_version').fetchone()[0], 4)
+            self.assertEqual(connection.execute('PRAGMA user_version').fetchone()[0], 5)
             self.assertEqual(connection.execute('SELECT article_id FROM chunks').fetchone()[0], 'a')
 
     def create_v1(self, urls) -> None:
@@ -111,7 +127,7 @@ class DatabaseInitializationTests(unittest.TestCase):
             self.assertEqual(connection.execute('SELECT count(*) FROM chunks').fetchone()[0], 3)
             self.assertEqual(connection.execute("SELECT value FROM settings WHERE key = 'top_k'").fetchone()[0], '37')
             self.assertEqual(connection.execute('PRAGMA foreign_key_check').fetchall(), [])
-            self.assertEqual(connection.execute('PRAGMA user_version').fetchone()[0], 4)
+            self.assertEqual(connection.execute('PRAGMA user_version').fetchone()[0], 5)
 
     def test_both_v2_catalogs_migrate_with_children_and_settings(self) -> None:
         schema = SCHEMA_PATH.read_text(encoding='utf-8')
@@ -130,7 +146,7 @@ class DatabaseInitializationTests(unittest.TestCase):
                 initialize_database(path, environment={})
                 initialize_database(path, environment={})
                 with read_connection(path) as connection:
-                    self.assertEqual(connection.execute('PRAGMA user_version').fetchone()[0], 4)
+                    self.assertEqual(connection.execute('PRAGMA user_version').fetchone()[0], 5)
                     self.assertEqual(tuple(connection.execute('SELECT id, title FROM articles').fetchone()), ('a', 'Title'))
                     self.assertEqual(connection.execute('SELECT article_id FROM chunks').fetchone()[0], 'a')
                     self.assertEqual(connection.execute("SELECT value FROM settings WHERE key = 'top_k'").fetchone()[0], '37')
@@ -178,7 +194,7 @@ class DatabaseInitializationTests(unittest.TestCase):
                         ('second', 'https://example.com/report')])
         initialize_database(self.database_path, environment={})
         with read_connection(self.database_path) as connection:
-            self.assertEqual(connection.execute('PRAGMA user_version').fetchone()[0], 4)
+            self.assertEqual(connection.execute('PRAGMA user_version').fetchone()[0], 5)
             self.assertEqual(
                 [tuple(row) for row in connection.execute(
                     'SELECT id, url, source_kind, normalized_url FROM articles ORDER BY id'

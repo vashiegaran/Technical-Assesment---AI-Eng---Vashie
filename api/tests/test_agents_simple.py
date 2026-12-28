@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from threading import Event
+from unittest.mock import patch
 
 from api.agents.context import RequestContext
 from api.agents.evidence import EvidenceStore
@@ -82,6 +83,17 @@ class SimpleAgentTests(unittest.TestCase):
         summary = simple_summarize_node({**result, "standalone_question": "What are the main themes?", "entities": []}, config)
         self.assertEqual(len(summary["claims"]), 1)
         self.assertEqual(summary["claims"][0].source_keys, [result["context"][0].key])
+
+    def test_one_good_archive_source_does_not_force_deep_research(self):
+        worker = FakeWorker(chunk_results={
+            "dense": [self.chunk("c41", "a2", "Nvidia paused a Johor GPU deployment.")],
+            "sparse": [],
+        })
+        _context, config, _events = self.make_context(worker)
+        with patch("api.agents.nodes.simple.count_good_sources", return_value=1):
+            result = simple_retrieve_node({"standalone_question": "What happened to Nvidia?", "simple_kind": "entity",
+                                           "entities": ["Nvidia"], "route": "simple", "unlinked_entities": []}, config)
+        self.assertFalse(result["escalated"])
 
 
 if __name__ == "__main__":

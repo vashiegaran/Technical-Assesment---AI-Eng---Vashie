@@ -15,6 +15,10 @@ class UsageRecord:
     tokens_out: int | None
     ms: int
     cost_usd: float | None
+    input_json: str | None = None
+    output_json: str | None = None
+    status: str = "ok"
+    error: str | None = None
 
 
 @dataclass
