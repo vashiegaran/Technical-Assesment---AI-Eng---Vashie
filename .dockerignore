@@ -1,0 +1,15 @@
+.git
+.vscode
+.env
+.env.*
+data
+screenshots
+*.pdf
+docs
+graphrag
+**/.venv
+**/__pycache__
+**/*.py[cod]
+**/node_modules
+**/.next
+**/tests
