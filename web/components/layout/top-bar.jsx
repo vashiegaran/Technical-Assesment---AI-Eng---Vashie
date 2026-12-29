@@ -3,7 +3,7 @@
 import { useTheme } from 'next-themes';
 import { useEffect, useState } from 'react';
 import * as Tooltip from '@radix-ui/react-tooltip';
-import { CalendarDays, Fingerprint, GitBranch, History, LayoutDashboard, Library, MessageCircle, Moon, Network, Settings, Sun } from 'lucide-react';
+import { BarChart3, CalendarDays, Fingerprint, GitBranch, History, LayoutDashboard, Library, MessageCircle, Moon, Network, Settings, Sun } from 'lucide-react';
 
 export const views = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -12,6 +12,7 @@ export const views = [
   { id: 'entities', label: 'Entities', icon: Fingerprint },
   { id: 'graph', label: 'Knowledge graph', icon: Network },
   { id: 'timeline', label: 'Timeline', icon: CalendarDays },
+  { id: 'evaluation', label: 'Evaluation', icon: BarChart3 },
   { id: 'history', label: 'History', icon: History },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];

@@ -177,6 +177,63 @@ def build_chat_router(database_path, runner_factory=None):
             connection.execute("UPDATE messages SET metadata=? WHERE id=?", (json.dumps(current_metadata, ensure_ascii=False), message_id))
         return evaluation
 
+    @router.get("/api/evaluations")
+    def evaluations(database_limit: int = Query(100, ge=1, le=500)):
+        with read_connection(database_path) as connection:
+            connection.execute("BEGIN")
+            rows = connection.execute(
+                "SELECT id,conversation_id,content,metadata,created_at FROM messages "
+                "WHERE role='assistant' AND metadata IS NOT NULL ORDER BY rowid DESC"
+            ).fetchall()
+        items = []
+        totals = {"relevance": 0, "completeness": 0, "answer_similarity": 0, "context_relevance": 0}
+        counts = {key: 0 for key in totals}
+        for row in rows:
+            try:
+                metadata = json.loads(row["metadata"] or "{}")
+            except (TypeError, ValueError):
+                continue
+            evaluation = metadata.get("evaluation")
+            if not isinstance(evaluation, dict):
+                continue
+            judge = evaluation.get("judge") if isinstance(evaluation.get("judge"), dict) else {}
+            scores = {}
+            for key in ("relevance", "completeness"):
+                score = judge.get(key, {}).get("score") if isinstance(judge.get(key), dict) else None
+                if isinstance(score, (int, float)) and not isinstance(score, bool):
+                    scores[key] = score
+                    totals[key] += score
+                    counts[key] += 1
+            similarity = evaluation.get("answer_similarity")
+            if isinstance(similarity, (int, float)) and not isinstance(similarity, bool):
+                totals["answer_similarity"] += similarity
+                counts["answer_similarity"] += 1
+            context_scores = evaluation.get("context_relevance_scores")
+            context_average = None
+            if isinstance(context_scores, list):
+                valid_scores = [score for score in context_scores if isinstance(score, (int, float)) and not isinstance(score, bool)]
+                if valid_scores:
+                    context_average = sum(valid_scores) / len(valid_scores)
+                    totals["context_relevance"] += context_average
+                    counts["context_relevance"] += 1
+            items.append({
+                "message_id": row["id"],
+                "conversation_id": row["conversation_id"],
+                "question": metadata.get("original_question") or metadata.get("standalone_question") or "",
+                "answer": (row["content"] or "")[:500],
+                "created_at": row["created_at"],
+                "evaluated_at": evaluation.get("evaluated_at"),
+                "judge_model": evaluation.get("judge_model"),
+                "judge_status": evaluation.get("judge_status"),
+                "relevance": scores.get("relevance"),
+                "completeness": scores.get("completeness"),
+                "answer_similarity": similarity,
+                "context_relevance": context_average,
+                "source_count": evaluation.get("source_count", 0),
+            })
+        averages = {key: round(totals[key] / counts[key], 4) if counts[key] else None for key in totals}
+        return {"total": len(items), "averages": averages, "items": items[:database_limit]}
+
     @router.get("/api/conversations")
     def conversations(database_limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0),
                       request: Request = None):

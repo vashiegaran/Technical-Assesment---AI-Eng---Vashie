@@ -83,6 +83,17 @@ class ChatApiTests(unittest.TestCase):
         self.assertEqual(messages[-1]["metadata"]["evaluation"], evaluation)
         self.assertEqual(self.client.post("/api/messages/missing/evaluation").status_code, 404)
 
+    def test_evaluations_endpoint_summarizes_persisted_metrics(self):
+        result = self.client.post("/api/query", json={"question": "What is Nvidia?"}).json()
+        self.client.post(f"/api/messages/{result['message_id']}/evaluation")
+        response = self.client.get("/api/evaluations")
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        self.assertEqual(data["total"], 1)
+        self.assertIsNone(data["averages"]["relevance"])
+        self.assertEqual(data["items"][0]["message_id"], result["message_id"])
+        self.assertEqual(data["items"][0]["question"], "What is Nvidia?")
+
     def test_evaluate_answer_uses_fast_judge_and_handles_failure(self):
         class FakeJudge:
             is_mock = False
