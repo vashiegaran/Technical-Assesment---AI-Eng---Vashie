@@ -16,7 +16,10 @@ from api.db import read_connection, write_transaction
 from api.llm.usage import usage_scope
 from api.agents.limits import MAX_QUESTION_CHARS
 from api.agents.nodes.persist import create_conversation_and_user_message
+from api.answer_evaluation import evaluate_answer
+from api.llm.client import create_client
 from api.observability import load_agent_traces
+from api.tools.models import default_models
 
 
 logger = logging.getLogger(__name__)
@@ -130,6 +133,49 @@ def build_chat_router(database_path, runner_factory=None):
 
         return StreamingResponse(events(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    @router.post("/api/messages/{message_id}/evaluation")
+    def evaluate_message(message_id: str, request: Request):
+        with read_connection(database_path) as connection:
+            row = connection.execute(
+                "SELECT content, metadata FROM messages WHERE id=? AND role='assistant'", (message_id,)
+            ).fetchone()
+            settings = dict(connection.execute("SELECT key, value FROM settings"))
+        if row is None:
+            raise HTTPException(status_code=404, detail="Assistant message not found.")
+        try:
+            metadata = json.loads(row["metadata"] or "{}")
+            question = metadata.get("original_question") or metadata.get("standalone_question")
+            sources = metadata.get("sources") or []
+            if not isinstance(question, str) or not question.strip() or not isinstance(sources, list):
+                raise HTTPException(status_code=422, detail="This message does not have evaluation inputs.")
+            client, warning = create_client(settings)
+            try:
+                models = getattr(request.app.state, "ranking_models", None) or default_models()
+                evaluation = evaluate_answer(question, row["content"], sources, client=client, models=models)
+                if warning:
+                    evaluation["judge_status"] = "unavailable"
+            finally:
+                close = getattr(client, "close", None)
+                if close:
+                    close()
+        except HTTPException:
+            raise
+        except Exception:
+            logger.exception("Answer evaluation failed.")
+            raise HTTPException(status_code=503, detail="Evaluation is unavailable. Try again.") from None
+        with write_transaction(database_path) as connection:
+            current = connection.execute(
+                "SELECT content, metadata FROM messages WHERE id=? AND role='assistant'", (message_id,)
+            ).fetchone()
+            if current is None:
+                raise HTTPException(status_code=404, detail="Assistant message not found.")
+            if current["content"] != row["content"]:
+                raise HTTPException(status_code=409, detail="Message changed during evaluation.")
+            current_metadata = json.loads(current["metadata"] or "{}")
+            current_metadata["evaluation"] = evaluation
+            connection.execute("UPDATE messages SET metadata=? WHERE id=?", (json.dumps(current_metadata, ensure_ascii=False), message_id))
+        return evaluation
 
     @router.get("/api/conversations")
     def conversations(database_limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0),

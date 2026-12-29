@@ -72,6 +72,41 @@ class ChatApiTests(unittest.TestCase):
         self.assertTrue(result["claims"])
         self.assertEqual(result["answer_mode"], "demo")
 
+    def test_evaluate_answer_persists_result_without_network(self):
+        result = self.client.post("/api/query", json={"question": "What is Nvidia?"}).json()
+        response = self.client.post(f"/api/messages/{result['message_id']}/evaluation")
+        self.assertEqual(response.status_code, 200, response.text)
+        evaluation = response.json()
+        self.assertEqual(evaluation["judge_status"], "unavailable")
+        self.assertIsNone(evaluation["judge"])
+        messages = self.client.get(f"/api/conversations/{result['conversation_id']}").json()["messages"]
+        self.assertEqual(messages[-1]["metadata"]["evaluation"], evaluation)
+        self.assertEqual(self.client.post("/api/messages/missing/evaluation").status_code, 404)
+
+    def test_evaluate_answer_uses_fast_judge_and_handles_failure(self):
+        class FakeJudge:
+            is_mock = False
+            models = {"fast": "fake-judge"}
+
+            def json(self, **kwargs):
+                self.request = kwargs
+                return {"relevance": {"score": 4, "reason": "Relevant"},
+                        "completeness": {"score": 3, "reason": "Partial"}}
+
+        result = self.client.post("/api/query", json={"question": "What is Nvidia?"}).json()
+        judge = FakeJudge()
+        with patch("api.chat.create_client", return_value=(judge, None)):
+            response = self.client.post(f"/api/messages/{result['message_id']}/evaluation")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["judge"]["relevance"]["score"], 4)
+        self.assertEqual(judge.request["role"], "fast")
+        with patch("api.chat.create_client", side_effect=RuntimeError("private failure")):
+            response = self.client.post(f"/api/messages/{result['message_id']}/evaluation")
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("private failure", response.text)
+        messages = self.client.get(f"/api/conversations/{result['conversation_id']}").json()["messages"]
+        self.assertEqual(messages[-1]["metadata"]["evaluation"]["judge"]["relevance"]["score"], 4)
+
     def test_validation_unknown_conversation_and_modes(self):
         for body in ({"question": " "}, {"question": "x" * 1001}, {"question": "valid", "mode": "hybrid"}):
             with self.subTest(body=body):
