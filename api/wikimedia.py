@@ -5,6 +5,7 @@ import re
 import ssl
 import threading
 import time
+import unicodedata
 from urllib.parse import urlparse
 
 import httpx
@@ -12,6 +13,7 @@ import truststore
 
 from api.agents.limits import EMBED_MODEL
 from api.db import read_connection, write_transaction
+from api.tools.models import default_models
 
 
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"
@@ -24,8 +26,12 @@ USER_AGENT = "SignalKnowledgeWorkspace/1.0 (local entity linking" + (
 MIN_INTERVAL = 2.0
 MIN_ENTITY_MATCH_SCORE = 0.70
 MIN_ENTITY_MATCH_MARGIN = 0.05
+MIN_RERANK_EMBEDDING_SCORE = 0.60
+MIN_RERANK_MARGIN = 1.0
 MAX_ENTITY_CONTEXT_CHARS = 3000
 MAX_ENTITY_CONTEXT_CHUNKS = 3
+HUMAN_QID = "Q5"
+PERSON_INCOMPATIBLE_TYPES = frozenset({"Q571", "Q178561", "Q43229", "Q6256", "Q515", "Q4167836"})
 _throttle_lock = threading.Lock()
 _last_request = 0.0
 _embedding_lock = threading.Lock()
@@ -59,6 +65,8 @@ def _request(client, url, params, *, sleep=time.sleep):
         if not isinstance(data, dict) or "error" in data:
             raise WikimediaError("Wikimedia returned an invalid response.")
         return data
+    except httpx.HTTPStatusError as error:
+        raise WikimediaError(f"Wikimedia returned HTTP {error.response.status_code}.") from error
     except (httpx.HTTPError, ValueError) as error:
         raise WikimediaError("Wikimedia is unavailable.") from error
 
@@ -87,6 +95,34 @@ def search_entities(name, *, client):
                            "description": str(entry.get("description") or "")[:500],
                            "match": str(match.get("text") or "")[:200] if isinstance(match, dict) else ""})
     return candidates
+
+
+def candidate_instance_types(candidates, *, client):
+    ids = list(dict.fromkeys(candidate["id"] for candidate in candidates
+                             if QID_PATTERN.fullmatch(candidate.get("id", ""))))
+    if not ids:
+        return {}
+    data = _request(client, WIKIDATA_API, {"action": "wbgetentities", "ids": "|".join(ids),
+                                           "props": "claims"})
+    entities = data.get("entities")
+    if not isinstance(entities, dict):
+        raise WikimediaError("Wikimedia returned an invalid response.")
+    result = {}
+    for qid in ids:
+        item = entities.get(qid)
+        claims = item.get("claims") if isinstance(item, dict) else None
+        statements = claims.get("P31") if isinstance(claims, dict) else None
+        types = []
+        if isinstance(statements, list):
+            for statement in statements:
+                try:
+                    qtype = statement["mainsnak"]["datavalue"]["value"]["id"]
+                    if isinstance(qtype, str) and QID_PATTERN.fullmatch(qtype):
+                        types.append(qtype)
+                except (KeyError, TypeError):
+                    continue
+        result[qid] = list(dict.fromkeys(types))
+    return result
 
 
 def entity_details(qid, *, client):
@@ -172,11 +208,50 @@ def _embedding_scores(query, candidates):
     return scores
 
 
-def _best_match(entity, context, candidates):
+def _candidate_type_status(entity_type, candidate):
+    types = set(candidate.get("instance_of", []))
+    if entity_type != "PERSON" or not types:
+        return "unknown"
+    if HUMAN_QID in types:
+        return "compatible"
+    if types & PERSON_INCOMPATIBLE_TYPES:
+        return "incompatible"
+    return "unknown"
+
+
+def _rerank_uncertain(entity, ranked, outcome):
+    if len(ranked) < 2 or not entity['description'] or ranked[0][0] < MIN_RERANK_EMBEDDING_SCORE:
+        return None
+    name = ' '.join(unicodedata.normalize('NFKC', entity['name']).casefold().split())
+    label = ' '.join(unicodedata.normalize('NFKC', ranked[0][1]['label']).casefold().split())
+    if not name or name != label or not ranked[0][1]['description']:
+        return None
+    query = f"Entity: {entity['name']}\nEntity type: {entity['type']}\nEntity description: {entity['description']}"
+    texts = [f"Wikidata label: {candidate['label']}\nWikidata description: {candidate['description']}"
+             for _, candidate in ranked]
+    try:
+        scores = default_models().rerank(query, texts)
+    except Exception:
+        return None
+    if scores is None or len(scores) != len(ranked) or any(not math.isfinite(score) for score in scores):
+        return None
+    for candidate in outcome['candidates']:
+        for (_, item), score in zip(ranked, scores):
+            if candidate['id'] == item['id']:
+                candidate['rerank_score'] = round(score, 4)
+                break
+    ordered = sorted(zip(scores, ranked), key=lambda item: item[0], reverse=True)
+    if ordered[0][1][1]['id'] != ranked[0][1]['id'] or ordered[0][0] - ordered[1][0] < MIN_RERANK_MARGIN:
+        return None
+    outcome['reason'] = 'matched_rerank'
+    return ranked[0][1]
+
+
+def _match_outcome(entity, context, candidates):
     eligible = [candidate for candidate in candidates
                 if "disambiguation" not in candidate["description"].casefold()]
     if not eligible:
-        return None
+        return None, {"reason": "no_candidates" if not candidates else "disambiguation_only", "candidates": []}
 
     query = "\n".join(part for part in (
         f"Entity: {entity['name']}",
@@ -191,11 +266,28 @@ def _best_match(entity, context, candidates):
     ) if part) for candidate in eligible]
     scores = _embedding_scores(query, candidate_texts)
     ranked = sorted(zip(scores, eligible), key=lambda item: item[0], reverse=True)
+    outcome = {"candidates": [{"id": candidate["id"], "label": candidate["label"],
+                               "description": candidate["description"], "score": round(score, 4),
+                               "instance_of": candidate.get("instance_of", []),
+                               "type_status": _candidate_type_status(entity["type"], candidate)}
+                              for score, candidate in ranked]}
+    ranked = [(score, candidate) for score, candidate in ranked
+              if _candidate_type_status(entity["type"], candidate) != "incompatible"]
+    if not ranked:
+        outcome["reason"] = "incompatible_type"
+        return None, outcome
     if ranked[0][0] < MIN_ENTITY_MATCH_SCORE:
-        return None
-    if len(ranked) > 1 and ranked[0][0] - ranked[1][0] < MIN_ENTITY_MATCH_MARGIN:
-        return None
-    return ranked[0][1]
+        outcome["reason"] = "low_score"
+    elif len(ranked) > 1 and ranked[0][0] - ranked[1][0] < MIN_ENTITY_MATCH_MARGIN:
+        outcome["reason"] = "ambiguous"
+    else:
+        outcome["reason"] = "matched"
+        return ranked[0][1], outcome
+    return _rerank_uncertain(entity, ranked, outcome), outcome
+
+
+def _best_match(entity, context, candidates):
+    return _match_outcome(entity, context, candidates)[0]
 
 
 def enrich_entities(database_path, *, client=None, should_stop=lambda: False, limit=200):
@@ -217,24 +309,64 @@ def enrich_entities(database_path, *, client=None, should_stop=lambda: False, li
                 break
             try:
                 candidates = search_entities(row["name"][:200], client=client)
+                if row["type"] == "PERSON" and candidates:
+                    types = candidate_instance_types(candidates, client=client)
+                    candidates = [{**candidate, "instance_of": types.get(candidate["id"], [])}
+                                  for candidate in candidates]
                 context = _source_context(database_path, row["id"])
-                candidate = _best_match(row, context, candidates)
+                candidate, outcome = _match_outcome(row, context, candidates)
                 details = entity_details(candidate["id"], client=client) if candidate else None
             except WikimediaError:
-                break
+                raise
             except ValueError:
                 details = None
+                outcome = {"reason": "processing_error", "candidates": []}
             with write_transaction(database_path) as connection:
                 if connection.execute("SELECT 1 FROM entities WHERE id = ? AND wikidata_id IS NULL", (row["id"],)).fetchone() is None:
                     continue
-                qid = payload = None
+                qid = None
                 if details and connection.execute("SELECT 1 FROM entities WHERE wikidata_id = ?", (details["wikidata_id"],)).fetchone() is None:
-                    qid, payload = details["wikidata_id"], json.dumps(details)
+                    qid = details["wikidata_id"]
                     connection.execute("UPDATE entities SET wikidata_id = ?, image_url = ? WHERE id = ?", (qid, details["image_url"], row["id"]))
                     linked += 1
+                elif details:
+                    outcome["reason"] = "already_linked"
+                payload = json.dumps({**(details if qid else {}), "match_outcome": outcome})
                 connection.execute("INSERT OR REPLACE INTO wikidata_cache (query, wikidata_id, payload) VALUES (?, ?, ?)",
                                    (f"entity:{row['id']}", qid, payload))
     finally:
         if owned:
             client.close()
     return linked
+
+
+def entity_wikidata_status(database_path, entity_id):
+    with read_connection(database_path) as connection:
+        row = connection.execute(
+            "SELECT e.wikidata_id, c.query, c.payload, c.fetched_at FROM entities e "
+            "LEFT JOIN wikidata_cache c ON c.query = 'entity:' || e.id WHERE e.id = ?", (entity_id,)
+        ).fetchone()
+    if row is None:
+        return None
+    outcome = None
+    if row["payload"]:
+        try:
+            payload = json.loads(row["payload"])
+            outcome = payload.get("match_outcome") if isinstance(payload, dict) else None
+        except (ValueError, TypeError):
+            pass
+    state = "linked" if row["wikidata_id"] else "unmatched" if row["query"] else "queued"
+    return {"state": state, "wikidata_id": row["wikidata_id"], "outcome": outcome,
+            "attempted_at": row["fetched_at"]}
+
+
+def retry_entity_wikidata(database_path, entity_id):
+    with write_transaction(database_path) as connection:
+        row = connection.execute("SELECT wikidata_id FROM entities WHERE id = ?", (entity_id,)).fetchone()
+        if row is None:
+            return "missing"
+        if row["wikidata_id"]:
+            return "linked"
+        deleted = connection.execute("DELETE FROM wikidata_cache WHERE query = ? AND wikidata_id IS NULL",
+                                     (f"entity:{entity_id}",)).rowcount
+        return "queued" if deleted else "already_queued"

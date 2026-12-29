@@ -18,6 +18,7 @@ from api.db import initialize_database, read_connection, write_transaction
 from api.ingest.extract import DOCX_MEDIA_TYPE, XLSX_MEDIA_TYPE, DocumentExtractionError, MissingParserError, extract_document
 from api.ingest.worker import IngestionWorker
 from api.wikidata_worker import WikidataWorker
+from api.wikimedia import entity_wikidata_status, retry_entity_wikidata
 
 
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024
@@ -210,6 +211,24 @@ def create_app(*, database_path: Path = DATABASE_PATH, upload_directory: Path = 
         if result is None:
             raise HTTPException(status_code=404, detail="Entity not found.")
         return result
+
+    @app.get("/api/graph/entities/{entity_id}/wikidata-status")
+    def wikidata_status(entity_id: str) -> dict:
+        result = entity_wikidata_status(database_path, entity_id)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Entity not found.")
+        worker = app.state.wikidata_worker
+        result["worker"] = worker.status() if worker is not None else None
+        return result
+
+    @app.post("/api/graph/entities/{entity_id}/wikidata-retry", status_code=202)
+    def retry_wikidata(entity_id: str) -> dict:
+        status = retry_entity_wikidata(database_path, entity_id)
+        if status == "missing":
+            raise HTTPException(status_code=404, detail="Entity not found.")
+        if status == "linked":
+            raise HTTPException(status_code=409, detail="Entity is already linked.")
+        return {"state": "queued", "already_queued": status == "already_queued"}
 
     @app.get("/api/search/chunks")
     def search_chunks(q: str = Query(..., min_length=1, max_length=2000),

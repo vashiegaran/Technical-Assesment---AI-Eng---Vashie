@@ -1,4 +1,5 @@
 import tempfile
+import json
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -15,6 +16,9 @@ def setUpModule():
     patcher = patch.object(wikimedia, "MIN_INTERVAL", 0)
     patcher.start()
     unittest.addModuleCleanup(patcher.stop)
+    model_patcher = patch.object(wikimedia, "default_models")
+    model_patcher.start().return_value.rerank.return_value = None
+    unittest.addModuleCleanup(model_patcher.stop)
 
 
 class RateLimitTests(unittest.TestCase):
@@ -58,9 +62,10 @@ class EnrichmentTests(unittest.TestCase):
                                    [("amd", "AMD", "amd"), ("penang", "Penang", "penang"), ("unknown", "Unknown Startup", "unknown startup")])
 
     def test_links_exact_matches_with_logo_and_records_misses(self):
-        with httpx.Client(transport=httpx.MockTransport(wikimedia_transport)) as client:
-            self.assertEqual(enrich_entities(self.database, client=client), 2)
-            self.assertEqual(enrich_entities(self.database, client=client), 0)
+        with patch.object(wikimedia, "_embedding_scores", side_effect=lambda query, candidates: [0.1 if "Unknown Startup" in query else 0.9 for candidate in candidates]):
+            with httpx.Client(transport=httpx.MockTransport(wikimedia_transport)) as client:
+                self.assertEqual(enrich_entities(self.database, client=client), 2)
+                self.assertEqual(enrich_entities(self.database, client=client), 0)
         nodes = {node["id"]: node for node in get_graph(database_path=self.database)["nodes"]}
         self.assertEqual(nodes["amd"]["wikidata_id"], "Q128896")
         self.assertTrue(nodes["amd"]["image_url"].endswith(".png"))
@@ -70,9 +75,20 @@ class EnrichmentTests(unittest.TestCase):
 
     def test_network_failure_leaves_entities_for_retry(self):
         with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(503))) as client:
-            self.assertEqual(enrich_entities(self.database, client=client), 0)
+            with self.assertRaisesRegex(WikimediaError, "HTTP 503"):
+                enrich_entities(self.database, client=client)
         with read_connection(self.database) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM wikidata_cache").fetchone()[0], 0)
+
+    def test_unmatched_candidate_records_reason_and_score(self):
+        with patch.object(wikimedia, "_embedding_scores", return_value=[0.61]):
+            with httpx.Client(transport=httpx.MockTransport(wikimedia_transport)) as client:
+                enrich_entities(self.database, client=client, limit=1)
+        with read_connection(self.database) as connection:
+            payload = connection.execute("SELECT payload FROM wikidata_cache WHERE query = 'entity:amd'").fetchone()[0]
+        outcome = json.loads(payload)["match_outcome"]
+        self.assertEqual(outcome["reason"], "low_score")
+        self.assertEqual(outcome["candidates"][0]["score"], 0.61)
 
     def test_best_match_rejects_alias_with_conflicting_context(self):
         entity = {"name": "SuperSIC", "type": "COMPANY", "description": "Semiconductor company"}
@@ -97,6 +113,118 @@ class EnrichmentTests(unittest.TestCase):
         ]
         with patch.object(wikimedia, "_embedding_scores", return_value=[0.82, 0.79]):
             self.assertIsNone(wikimedia._best_match(entity, "The company expanded semiconductor operations.", candidates))
+            selected, outcome = wikimedia._match_outcome(entity, "The company expanded semiconductor operations.", candidates)
+        self.assertIsNone(selected)
+        self.assertEqual(outcome["reason"], "ambiguous")
+        self.assertEqual([item["score"] for item in outcome["candidates"]], [0.82, 0.79])
+
+    def test_match_outcome_distinguishes_empty_and_disambiguation_results(self):
+        entity = {"name": "Penang", "type": "LOCATION", "description": ""}
+        self.assertEqual(wikimedia._match_outcome(entity, "", [])[1]["reason"], "no_candidates")
+        candidates = [{"id": "Q1", "label": "Penang", "description": "disambiguation page"}]
+        self.assertEqual(wikimedia._match_outcome(entity, "", candidates)[1]["reason"], "disambiguation_only")
+
+    def test_rerank_resolves_uncertain_exact_match_only_when_models_agree(self):
+        entity = {"name": "Penang", "type": "LOCATION", "description": "Malaysian state"}
+        candidates = [{"id": "Q188096", "label": "Penang", "description": "Malaysian state"},
+                      {"id": "Q1150673", "label": "Penang Island", "description": "island"}]
+        with patch.object(wikimedia, "_embedding_scores", return_value=[0.6803, 0.6442]), \
+             patch.object(wikimedia, "default_models") as models:
+            models.return_value.rerank.return_value = [-0.6372, -4.1571]
+            selected, outcome = wikimedia._match_outcome(entity, "long source context", candidates)
+            self.assertEqual(selected["id"], "Q188096")
+            self.assertEqual(outcome["reason"], "matched_rerank")
+            self.assertEqual(outcome["candidates"][0]["rerank_score"], -0.6372)
+            self.assertNotIn("long source context", models.return_value.rerank.call_args.args[0])
+            models.return_value.rerank.return_value = [-4.0, -0.6]
+            selected, outcome = wikimedia._match_outcome(entity, "", candidates)
+            self.assertIsNone(selected)
+            self.assertEqual(outcome["reason"], "low_score")
+
+    def test_rerank_abstains_for_unrelated_or_close_results(self):
+        entity = {"name": "MIDA", "type": "ORGANIZATION", "description": "Investment agency"}
+        candidates = [{"id": "Q1", "label": "Mida", "description": "given name"},
+                      {"id": "Q2", "label": "Mida", "description": "family name"}]
+        with patch.object(wikimedia, "_embedding_scores", return_value=[0.66, 0.65]), \
+             patch.object(wikimedia, "default_models") as models:
+            models.return_value.rerank.return_value = [0.48, 0.39]
+            selected, outcome = wikimedia._match_outcome(entity, "", candidates)
+        self.assertIsNone(selected)
+        self.assertEqual(outcome["reason"], "low_score")
+
+    def test_rerank_failure_does_not_change_original_decision(self):
+        entity = {"name": "Penang", "type": "LOCATION", "description": "Malaysian state"}
+        candidates = [{"id": "Q188096", "label": "Penang", "description": "Malaysian state"},
+                      {"id": "Q1150673", "label": "Penang Island", "description": "island"}]
+        with patch.object(wikimedia, "_embedding_scores", return_value=[0.68, 0.64]), \
+             patch.object(wikimedia, "default_models", side_effect=RuntimeError("model unavailable")):
+            selected, outcome = wikimedia._match_outcome(entity, "", candidates)
+        self.assertIsNone(selected)
+        self.assertEqual(outcome["reason"], "low_score")
+
+    def test_person_type_filter_keeps_unknown_and_excludes_explicit_book(self):
+        entity = {"name": "Anwar Ibrahim", "type": "PERSON", "description": "Prime minister"}
+        human = {"id": "Q299574", "label": "Anwar Ibrahim", "description": "Prime Minister", "instance_of": ["Q5"]}
+        book = {"id": "Q12702402", "label": "Anwar Ibrahim : saman-menyaman", "description": "book", "instance_of": ["Q571"]}
+        with patch.object(wikimedia, "_embedding_scores", return_value=[0.7416, 0.718]):
+            selected, outcome = wikimedia._match_outcome(entity, "", [human, book])
+        self.assertEqual(selected["id"], "Q299574")
+        self.assertEqual([item["type_status"] for item in outcome["candidates"]], ["compatible", "incompatible"])
+        unknown = {**book, "instance_of": ["Q999999"]}
+        with patch.object(wikimedia, "_embedding_scores", return_value=[0.7416, 0.718]):
+            selected, outcome = wikimedia._match_outcome(entity, "", [human, unknown])
+        self.assertIsNone(selected)
+        self.assertEqual(outcome["reason"], "ambiguous")
+
+    def test_person_enrichment_fetches_types_in_one_batch(self):
+        with write_transaction(self.database) as connection:
+            connection.execute("DELETE FROM entities")
+            connection.execute("INSERT INTO entities (id, name, normalized_name, type) VALUES ('anwar', 'Anwar Ibrahim', 'anwar ibrahim', 'PERSON')")
+        requests = []
+
+        def claim(qid):
+            return {"mainsnak": {"datavalue": {"value": {"id": qid}}}}
+
+        def respond(request):
+            params = request.url.params
+            requests.append((params.get("action"), params.get("props"), params.get("ids")))
+            if params.get("action") == "wbsearchentities":
+                return httpx.Response(200, json={"search": [
+                    {"id": "Q299574", "label": "Anwar Ibrahim", "description": "Prime Minister"},
+                    {"id": "Q12702402", "label": "Anwar Ibrahim : saman-menyaman", "description": "book"}]})
+            if params.get("props") == "claims":
+                return httpx.Response(200, json={"entities": {
+                    "Q299574": {"claims": {"P31": [claim("Q5")]}},
+                    "Q12702402": {"claims": {"P31": [claim("Q571")]}}}})
+            return httpx.Response(200, json={"entities": {"Q299574": {"claims": {}}}})
+
+        with patch.object(wikimedia, "_embedding_scores", return_value=[0.7416, 0.718]):
+            with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+                self.assertEqual(enrich_entities(self.database, client=client), 1)
+        self.assertIn(("wbgetentities", "claims", "Q299574|Q12702402"), requests)
+        with read_connection(self.database) as connection:
+            row = connection.execute("SELECT wikidata_id, payload FROM wikidata_cache WHERE query='entity:anwar'").fetchone()
+        self.assertEqual(row["wikidata_id"], "Q299574")
+        self.assertEqual(json.loads(row["payload"])["match_outcome"]["candidates"][1]["type_status"], "incompatible")
+
+    def test_candidate_type_lookup_treats_missing_claims_as_unknown(self):
+        candidates = [{"id": "Q1"}, {"id": "Q2"}]
+        with httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"entities": {
+                "Q1": {"claims": {"P31": [{"mainsnak": {"snaktype": "novalue"}}]}}, "Q2": {}}}))) as client:
+            self.assertEqual(wikimedia.candidate_instance_types(candidates, client=client), {"Q1": [], "Q2": []})
+
+    def test_person_type_lookup_failure_remains_retryable(self):
+        with write_transaction(self.database) as connection:
+            connection.execute("UPDATE entities SET type='PERSON' WHERE id='amd'")
+        def respond(request):
+            if request.url.params.get("action") == "wbsearchentities":
+                return httpx.Response(200, json={"search": [{"id": "Q5", "label": "AMD"}]})
+            return httpx.Response(503)
+        with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+            with self.assertRaisesRegex(WikimediaError, "HTTP 503"):
+                enrich_entities(self.database, client=client, limit=1)
+        with read_connection(self.database) as connection:
+            self.assertIsNone(connection.execute("SELECT 1 FROM wikidata_cache WHERE query='entity:amd'").fetchone())
 
 
 class WikimediaTests(unittest.TestCase):

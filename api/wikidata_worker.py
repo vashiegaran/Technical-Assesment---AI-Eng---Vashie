@@ -3,7 +3,7 @@ from pathlib import Path
 import threading
 
 from api.db import read_connection
-from api.wikimedia import enrich_entities
+from api.wikimedia import WikimediaError, enrich_entities
 
 
 class WikidataWorker:
@@ -61,6 +61,8 @@ class WikidataWorker:
                     try:
                         self.enrich(self.database_path, should_stop=self._stop.is_set, limit=1)
                         error = None
+                    except WikimediaError as exception:
+                        error = f"{exception} Queued entities will be retried."
                     except Exception:
                         error = "Wikidata enrichment failed; queued entities will be retried."
                     with self._lock:

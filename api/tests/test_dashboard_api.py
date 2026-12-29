@@ -36,6 +36,22 @@ class DashboardApiTests(unittest.TestCase):
         self.assertIsNone(documents["items"][0]["ingestion_stage"])
         self.assertFalse(documents["items"][0]["deletion_requested"])
 
+    def test_wikidata_status_and_retry_legacy_miss(self) -> None:
+        with write_transaction(self.folder / "app.db") as connection:
+            connection.execute("INSERT INTO entities (id, name, normalized_name, type) VALUES ('penang', 'Penang', 'penang', 'LOCATION')")
+            connection.execute("INSERT INTO wikidata_cache (query) VALUES ('entity:penang')")
+        url = "/api/graph/entities/penang/wikidata-status"
+        self.assertEqual(self.client.get(url).json()["state"], "unmatched")
+        self.assertIsNone(self.client.get(url).json()["outcome"])
+        self.assertEqual(self.client.post("/api/graph/entities/penang/wikidata-retry").status_code, 202)
+        self.assertEqual(self.client.get(url).json()["state"], "queued")
+        self.assertTrue(self.client.post("/api/graph/entities/penang/wikidata-retry").json()["already_queued"])
+        self.assertEqual(self.client.get("/api/graph/entities/missing/wikidata-status").status_code, 404)
+        with write_transaction(self.folder / "app.db") as connection:
+            connection.execute("UPDATE entities SET wikidata_id = 'Q188096' WHERE id = 'penang'")
+        self.assertEqual(self.client.post("/api/graph/entities/penang/wikidata-retry").status_code, 409)
+        self.assertEqual(self.client.get(url).json()["state"], "linked")
+
     def test_retry_delete_conflicts_availability_and_cors(self) -> None:
         class ReadyWorker:
             def status(self):

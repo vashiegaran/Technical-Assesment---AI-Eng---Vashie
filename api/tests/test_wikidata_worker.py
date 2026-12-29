@@ -10,6 +10,7 @@ from api.ingest.chunk import chunk_text
 from api.ingest.worker import IngestionWorker
 from api.llm.mock import MockClient
 from api.wikidata_worker import WikidataWorker
+from api.wikimedia import WikimediaError
 
 
 TEXT = "AMD and Intel expanded semiconductor research in Malaysia. " * 30
@@ -57,6 +58,23 @@ class WikidataWorkerTests(unittest.TestCase):
     def stop_workers(self):
         for worker in self.workers:
             worker.stop()
+
+    def test_transient_http_error_is_visible_and_entity_remains_queued(self):
+        attempted = threading.Event()
+
+        def failing_enrich(database_path, *, should_stop, limit):
+            attempted.set()
+            raise WikimediaError("Wikimedia returned HTTP 429.")
+
+        with write_transaction(self.database) as connection:
+            connection.execute("INSERT INTO entities (id, name, normalized_name, type) VALUES ('queued', 'Queued', 'queued', 'COMPANY')")
+        worker = WikidataWorker(self.database, enrich=failing_enrich, poll_interval=60)
+        self.workers.append(worker)
+        worker.start()
+        self.assertTrue(attempted.wait(3))
+        worker.stop()
+        self.assertEqual(worker.status()["queued"], 1)
+        self.assertIn("HTTP 429", worker.status()["error"])
 
     def test_slow_wikidata_queue_does_not_block_document_ingestion(self):
         entered = threading.Event()
