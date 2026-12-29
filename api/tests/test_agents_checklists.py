@@ -27,7 +27,7 @@ class ChecklistTests(unittest.TestCase):
         self.assertEqual([item.rule for item in build_checklist("t1", "multi_hop", ["A", "B"])],
                          ["path_found", "evidence_per_hop", "min_sources:2"])
         comparison = build_checklist("t2", "comparison", ["A", "B", "C"], extras=["extra", "other", "ignored"])
-        self.assertEqual([item.id for item in comparison], ["t2.1", "t2.2", "t2.3", "t2.4", "t2.5"])
+        self.assertEqual([item.id for item in comparison], ["t2.1", "t2.2", "t2.3", "t2.4", "t2.5", "t2.6"])
         self.assertEqual([item.rule for item in comparison[-2:]], ["llm", "llm"])
         temporal = build_checklist("t3", "temporal", ["Nvidia"])
         self.assertFalse(temporal[-1].required)

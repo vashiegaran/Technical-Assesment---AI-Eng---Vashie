@@ -32,7 +32,7 @@ def reviewer_node(state: dict, config: dict) -> dict:
         for claim in claims:
             sources = [context.evidence.by_key(key) for key in claim.source_keys]
             claim_payload.append({"id": claim.id, "text": claim.text, "claim_type": claim.claim_type,
-                                  "sources": [source.text[:300] for source in sources if source],
+                                  "sources": [source.text[:1500] for source in sources if source],
                                   "challenges": [challenge.model_dump() for challenge in challenges
                                                  if challenge.claim_id == claim.id]})
         gap_payload = [{"task_id": task.id, "question": task.question, "item": item.text, "rule": item.rule}

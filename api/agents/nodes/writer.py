@@ -23,31 +23,43 @@ def number_sources(state: dict, evidence_store) -> tuple[list[Source], dict[str,
             if key not in challenge_keys:
                 challenge_keys.append(key)
     ordered = claim_keys + [key for key in challenge_keys if key not in claim_keys]
-
-    if len(ordered) > MAX_ANSWER_SOURCES:
-        claim_frequency = {}
+    source_by_key = {key: evidence_store.by_key(key) for key in ordered}
+    article_by_key = {
+        key: ("article", source.article_id) if source and source.article_id else ("key", key)
+        for key, source in source_by_key.items()
+    }
+    ordered_articles = list(dict.fromkeys(article_by_key.values()))
+    if len(ordered_articles) > MAX_ANSWER_SOURCES:
+        frequency = {}
         for claim in claims:
             for key in set(claim.source_keys):
-                claim_frequency[key] = claim_frequency.get(key, 0) + 1
-        original_order = {key: index for index, key in enumerate(ordered)}
-        ordered.sort(key=lambda key: (-claim_frequency.get(key, 0), original_order[key]))
-        keep = set(ordered[:MAX_ANSWER_SOURCES])
-        claims = [claim for claim in claims if any(key in keep for key in claim.source_keys)]
-        claim_keys = [key for key in claim_keys if key in keep]
-        challenge_keys = [key for key in challenge_keys if key in keep]
-        ordered = claim_keys + [key for key in challenge_keys if key not in claim_keys]
+                article = article_by_key.get(key)
+                if article:
+                    frequency[article] = frequency.get(article, 0) + 1
+        original_order = {article: index for index, article in enumerate(ordered_articles)}
+        kept_articles = set(sorted(ordered_articles, key=lambda article: (-frequency.get(article, 0),
+                                                                           original_order[article]))[:MAX_ANSWER_SOURCES])
+        claims = [claim for claim in claims if any(article_by_key.get(key) in kept_articles
+                                                   for key in claim.source_keys)]
+        challenge_keys = [key for key in challenge_keys if article_by_key.get(key) in kept_articles]
+        ordered_articles = [article for article in ordered_articles if article in kept_articles]
 
     numbered_sources = []
-    number_by_key = {}
-    for key in ordered:
-        source = evidence_store.by_key(key)
+    number_by_article = {}
+    for article in ordered_articles:
+        source = next((source_by_key[key] for key in ordered if article_by_key.get(key) == article
+                       and source_by_key.get(key)), None)
         if source is None:
             continue
         number = len(numbered_sources) + 1
         numbered_sources.append(source.model_copy(update={"n": number}))
-        number_by_key[key] = number
+        number_by_article[article] = number
 
-    citations = {claim.id: [number_by_key[key] for key in claim.source_keys if key in number_by_key]
+    number_by_key = {key: number_by_article[article] for key, article in article_by_key.items()
+                     if article in number_by_article}
+
+    citations = {claim.id: list(dict.fromkeys(number_by_key[key] for key in claim.source_keys
+                                               if key in number_by_key))
                  for claim in claims}
     for challenge in state.get("challenges", []):
         citations[f"challenge:{challenge.claim_id}"] = [number_by_key[key] for key in challenge.evidence_keys
@@ -65,6 +77,7 @@ def build_writer_payload(state: dict, sources: list[Source], citations: dict[str
         "question": state.get("standalone_question", state.get("question", "")),
         "assumptions": state.get("assumptions", []),
         "requested_format": state.get("requested_format", "default"),
+        "unlinked_entities": state.get("unlinked_entities", []),
         "date_from": state.get("date_from"),
         "date_to": state.get("date_to"),
         "claims": [{"id": claim.id, "text": claim.text, "type": claim.claim_type,
@@ -73,7 +86,7 @@ def build_writer_payload(state: dict, sources: list[Source], citations: dict[str
         "challenges": [{"claim_id": challenge.claim_id, "verdict": challenge.verdict, "note": challenge.note,
                         "cites": citations.get(f"challenge:{challenge.claim_id}", [])} for challenge in challenges],
         "timeline_lines": _timeline_lines(state.get("findings", []), citations),
-        "gaps": state.get("gaps", []),
+        "gaps": _user_gaps(state.get("gaps", [])),
         "sources": [{"n": source.n, "title": source.title, "publisher": source.publisher,
                      "date": source.published_at, "text": source.text[:400]} for source in sources],
     }
@@ -86,6 +99,15 @@ def build_writer_payload(state: dict, sources: list[Source], citations: dict[str
         drop = claim_candidates[0]
         payload["claims"].remove(drop)
     return payload
+
+
+def _user_gaps(gaps: list[str]) -> list[str]:
+    cleaned = []
+    for gap in gaps:
+        value = gap.removeprefix("Coverage gap: ").removeprefix("Not found: ").strip()
+        if value and not value.startswith("Tool ") and value not in cleaned:
+            cleaned.append(value)
+    return cleaned
 
 
 def writer_node(state: dict, config: dict) -> dict:

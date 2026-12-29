@@ -56,6 +56,27 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(task.agent, "graph")
         self.assertEqual((task.date_from, task.date_to), ("2023-01-01", "2025-12-31"))
 
+    def test_comparison_and_timeline_requirements_create_hybrid_and_temporal_tasks(self):
+        self.context.client = FakeLLM(json_scripts={"agent_planner": [{
+            "tasks": [{"question": "What is Malaysia's semiconductor ecosystem?", "kind": "entity_profile",
+                       "entities": ["Malaysia"]}]
+        }]})
+        state = {"original_question": "Compare ASE and Google and build a chronological timeline.",
+                 "standalone_question": "How is Malaysia developing its AI infrastructure?",
+                 "entities": ["Malaysia", "ASE", "Google"], "comparison": True, "temporal": True}
+        result = planner_node(state, self.config)
+        self.assertEqual([task.kind for task in result["plan"]], ["temporal", "comparison", "entity_profile"])
+        self.assertEqual(result["plan"][0].agent, "timeline")
+        self.assertEqual(result["plan"][1].agent, "hybrid")
+        self.assertEqual(result["plan"][1].question, state["original_question"])
+
+    def test_comparison_checklist_covers_every_requested_entity(self):
+        from api.agents.checklists import build_checklist
+
+        checklist = build_checklist("t1", "comparison", ["ASE", "Google", "AWS"])
+        self.assertEqual([item.rule for item in checklist[:3]],
+                         ["entity_covered:ASE", "entity_covered:Google", "entity_covered:AWS"])
+
     def test_fan_out_returns_one_send_per_task(self):
         result = planner_node({"standalone_question": "What is Nvidia and what happened in 2025?",
                                "entities": ["Nvidia"], "date_from": "2025-01-01", "date_to": "2025-12-31"},

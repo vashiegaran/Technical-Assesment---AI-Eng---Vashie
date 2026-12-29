@@ -54,6 +54,32 @@ class WriterTests(unittest.TestCase):
         self.assertEqual([source.key for source in sources], ["claim", "counter"])
         self.assertEqual(citations["challenge:k1"], [2])
 
+    def test_sources_from_same_article_share_one_citation_number(self):
+        self.add_source("article-part-1", "article-1", "First excerpt")
+        self.add_source("article-part-2", "article-1", "Second excerpt")
+        claim = self.claim("k1", ["article-part-1", "article-part-2"])
+        sources, citations, _ = number_sources({"claims": [claim], "challenges": []}, self.evidence)
+        self.assertEqual(len(sources), 1)
+        self.assertEqual(citations["k1"], [1])
+
+    def test_writer_payload_reports_unlinked_entities(self):
+        self.add_source("c1", "a1")
+        claim = self.claim("k1", ["c1"])
+        sources, citations, retained = number_sources({"claims": [claim], "challenges": []}, self.evidence)
+        payload = build_writer_payload({"standalone_question": "q", "claims": retained, "gaps": [],
+                                        "unlinked_entities": ["AMD", "Infineon"]}, sources, citations, retained)
+        self.assertEqual(payload["unlinked_entities"], ["AMD", "Infineon"])
+
+    def test_writer_hides_internal_coverage_and_tool_errors(self):
+        self.add_source("c1", "a1")
+        claim = self.claim("k1", ["c1"])
+        sources, citations, retained = number_sources({"claims": [claim], "challenges": []}, self.evidence)
+        payload = build_writer_payload({"standalone_question": "question", "claims": retained,
+                                        "gaps": ["Coverage gap: at least 2 sources",
+                                                 "Tool community_search failed: invalid_arguments"]},
+                                       sources, citations, retained)
+        self.assertEqual(payload["gaps"], ["at least 2 sources"])
+
     def test_source_event_precedes_tokens_and_summary_marker_is_never_streamed(self):
         self.add_source("c1", "a1")
         claim = self.claim("k1", ["c1"], text="Nvidia manufactures GPUs.")

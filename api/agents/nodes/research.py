@@ -38,7 +38,7 @@ def research_node(payload: dict, config: dict) -> dict:
 
 def _run_loop(task: Task, context, round_number: int) -> Finding:
     agent = task.agent
-    allowed = GRAPH_TOOLS if agent == "graph" else DOCUMENT_TOOLS
+    allowed = GRAPH_TOOLS | DOCUMENT_TOOLS if agent == "hybrid" else GRAPH_TOOLS if agent == "graph" else DOCUMENT_TOOLS
     data = RunData(date_from=date.fromisoformat(task.date_from) if task.date_from else None,
                    date_to=date.fromisoformat(task.date_to) if task.date_to else None)
     handles: list[str] = []
@@ -74,6 +74,8 @@ def _run_loop(task: Task, context, round_number: int) -> Finding:
             break
         _execute_tool(context, task, data, handles, tool, args, allowed)
         apply_rules(task, data, context.tool_ctx)
+        if data.calls and data.calls[-1].error:
+            break
 
     claims = _finalize(task, data, context, agent)
     gaps = list(data.gaps)
@@ -86,8 +88,21 @@ def _seed_actions(task: Task, context) -> list[tuple[str, dict]]:
     entities = task.entities
     dates = {key: value for key, value in (("date_from", task.date_from), ("date_to", task.date_to)) if value}
     if task.agent == "document":
+        if task.kind == "comparison":
+            batches = [entities[index:index + 5] for index in range(0, len(entities), 5)]
+            return [("hybrid_search", {"query": task.hints.get("query", task.question), "entities": batch,
+                                        "limit": task.hints.get("limit", 20), **dates})
+                    for batch in batches[:MAX_TOOL_CALLS_PER_TASK]]
         return [("hybrid_search", {"query": task.hints.get("query", task.question), "entities": entities[:3],
                                     "limit": task.hints.get("limit", 10), **dates})]
+    if task.agent == "hybrid" and task.kind == "comparison":
+        batches = [entities[index:index + 5] for index in range(0, len(entities), 5)]
+        actions = [("hybrid_search", {"query": task.hints.get("query", task.question), "entities": batch,
+                                       "limit": task.hints.get("limit", 20), **dates})
+                   for batch in batches[:MAX_TOOL_CALLS_PER_TASK - min(2, len(entities))]]
+        actions.extend(("graph_search", {"entity": entity, "query": task.question, **dates})
+                       for entity in entities[:2])
+        return actions
     first = entities[0] if entities else None
     second = entities[1] if len(entities) > 1 else None
     if task.kind == "entity_profile" and first:
@@ -110,6 +125,8 @@ def _execute_tool(context, task, data: RunData, handles: list[str], tool: str, a
     if tool not in allowed:
         data.calls.append(ToolCallLog(tool=tool, args=args, results=0, ms=0, error="invalid_arguments"))
         return
+    if tool == "community_search":
+        args = {"query": task.question, "limit": 3, **args}
     args = _inject_task_constraints(task, tool, args)
     result, call_log = run_tool(context.tool_ctx, tool, args)
     data.calls.append(call_log)
@@ -180,7 +197,7 @@ def _research_step(task, data: RunData, context, allowed: set[str]) -> ResearchS
 def _finalize(task, data: RunData, context, agent: str) -> list[Claim]:
     claims = []
     path_edges = data.paths[0].edges if data.paths and task.kind in {"multi_hop", "relation"} else []
-    if agent == "graph":
+    if agent in {"graph", "hybrid"}:
         selected_edges = path_edges or (sorted(data.edges, key=lambda edge: -edge.score)[:5]
                                         if task.kind in {"entity_profile", "comparison"} else [])
         for edge in selected_edges:
@@ -194,7 +211,7 @@ def _finalize(task, data: RunData, context, agent: str) -> list[Claim]:
                 date=edge.occurred_at,
                 edge={"source": edge.source_name, "type": edge.type, "target": edge.target_name},
             ))
-    needs_facts = agent == "document" or (agent == "graph" and task.kind in {"entity_profile", "comparison", "global"})
+    needs_facts = agent in {"document", "hybrid"} or (agent == "graph" and task.kind in {"entity_profile", "comparison", "global"})
     if needs_facts and data.sources:
         pinned = [key for item in task.checklist if item.met for key in item.evidence_keys]
         if data.paths:
@@ -281,33 +298,67 @@ def _inject_task_constraints(task: Task, tool: str, args: dict) -> dict:
             args["date_to"] = task.date_to
     if tool == "path_search" and "max_hops" in args:
         args["max_hops"] = min(max(int(args["max_hops"]), 1), PATH_MAX_HOPS)
+    if tool == "hybrid_search":
+        args = {key: value for key, value in args.items()
+                if key in {"query", "date_from", "date_to", "entities", "limit"}}
+        args.setdefault("query", task.question)
+        args["entities"] = [str(name) for name in args.get("entities") or []][:5]
+        limit = args.get("limit")
+        args["limit"] = limit if isinstance(limit, int) and not isinstance(limit, bool) else 20
     return args
 
 
 def _run_timeline(task: Task, context, round_number: int) -> Finding:
-    args = {"entities": task.entities[:5], "limit": task.hints.get("limit", 25)}
-    args.update({key: value for key, value in (("date_from", task.date_from), ("date_to", task.date_to)) if value})
-    result, call_log = run_tool(context.tool_ctx, "timeline_search", args)
-    context.tool_calls.append(call_log)
-    if result.error:
+    batches = [task.entities[index:index + 5] for index in range(0, len(task.entities), 5)]
+    sources_by_key = {}
+    events_by_id = {}
+    call_logs = []
+    gaps = []
+    total_available = 0
+    for entities in batches:
+        args = {"entities": entities, "limit": task.hints.get("limit", 25)}
+        args.update({key: value for key, value in (("date_from", task.date_from), ("date_to", task.date_to)) if value})
+        result, call_log = run_tool(context.tool_ctx, "timeline_search", args)
+        call_logs.append(call_log)
+        context.tool_calls.append(call_log)
+        if result.error:
+            gaps.append(f"Tool timeline_search failed: {result.error}")
+            continue
+        total_available += result.total_available
+        sources_by_key.update({source.key: source for source in result.items})
+        for event in result.events:
+            previous = events_by_id.get(event.id)
+            if previous is None:
+                events_by_id[event.id] = event
+            else:
+                events_by_id[event.id] = previous.model_copy(update={
+                    "source_keys": list(dict.fromkeys(previous.source_keys + event.source_keys)),
+                    "who": list(dict.fromkeys(previous.who + event.who)),
+                })
+    if not call_logs or not sources_by_key and not events_by_id:
         return Finding(task_id=task.id, agent="timeline", claims=[], checklist=task.checklist,
-                       gaps=[f"Tool timeline_search failed: {result.error}"], tool_calls=[call_log], round=round_number)
-    sources = result.items
+                       gaps=gaps or ["Timeline search requires at least one indexed entity."],
+                       tool_calls=call_logs, round=round_number)
+    sources = list(sources_by_key.values())
+    events = sorted(events_by_id.values(), key=lambda event: (event.date, event.id))
     context.evidence.add_many(sources)
-    data = RunData(sources=sources, events=result.events, counts_by_year=result.counts_by_year,
+    counts_by_year = {}
+    for event in events:
+        year = event.date[:4]
+        counts_by_year[year] = counts_by_year.get(year, 0) + 1
+    data = RunData(sources=sources, events=events, counts_by_year=counts_by_year,
                    date_from=date.fromisoformat(task.date_from) if task.date_from else None,
                    date_to=date.fromisoformat(task.date_to) if task.date_to else None)
     apply_rules(task, data, context.tool_ctx)
     claims = [Claim(id=f"{task.id}-event-{index}", text=f"{event.date}: {event.what}", claim_type="event",
                     task_id=task.id, found_by="timeline", source_keys=event.source_keys, date=event.date)
-              for index, event in enumerate(result.events, start=1) if event.source_keys]
-    gaps = []
+              for index, event in enumerate(events, start=1) if event.source_keys]
     if task.date_from and task.date_to:
         start_year, end_year = int(task.date_from[:4]), int(task.date_to[:4])
         gaps.extend(f"No events found for {year}" for year in range(start_year, end_year + 1)
-                    if result.counts_by_year.get(str(year), 0) == 0)
-    if result.total_available > len(result.events):
-        gaps.append(f"{result.total_available - len(result.events)} more events not listed")
+                    if counts_by_year.get(str(year), 0) == 0)
+    if total_available > len(events):
+        gaps.append(f"{total_available - len(events)} more events not listed")
     return Finding(task_id=task.id, agent="timeline", claims=claims, checklist=task.checklist, gaps=gaps,
-                   tool_calls=[call_log], events=result.events, counts_by_year=result.counts_by_year,
+                   tool_calls=call_logs, events=events, counts_by_year=counts_by_year,
                    round=round_number)

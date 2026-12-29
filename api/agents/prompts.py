@@ -7,6 +7,9 @@ INJECTION_CLAUSE = (
 
 INTENT_SYSTEM = """You prepare a user question for a retrieval system about {domain}.
 Return JSON only. Rewrite follow-ups into standalone questions using the conversation summaries; do not invent entities.
+For a self-contained request, preserve every requested comparison, entity, dimension, date/timeline requirement,
+causal question, named agency, citation instruction, and explicit request to identify missing evidence. Do not reduce
+multi-part questions to their opening sentence or replace requested details with a broad summary.
 Classify as chitchat for greetings or out-of-domain requests, simple for one focused retrieval, and complex for multiple
 subquestions, comparisons, time ranges, trends, or impact analysis. Extract entities as written. Copy time expressions
 verbatim; do not calculate dates. A causal question asks whether/how/why something affected or caused something.
@@ -16,7 +19,10 @@ If a statement is not a question, infer the likely archive question and state th
 PLANNER_SYSTEM = """Split a complex question into 1 to 3 non-duplicative research tasks for a knowledge base about {domain}.
 Kinds: entity_profile, relation, multi_hop, comparison, temporal, causal, global. Use only the provided entity names.
 Do not compute dates. Inherit the question date range unless a task explicitly narrows it. Impact questions usually need
-both a graph relationship/path task and a document causal-evidence task. Add temporal only when chronology matters.
+both a graph relationship/path task and a document causal-evidence task. For comparisons, allocate a task that retrieves
+article evidence for every requested entity and comparison dimension; graph-only relationships are insufficient.
+If the request asks for a timeline or chronology, always allocate a temporal task. Preserve important dimensions such
+as location, investment/capacity, technology, objectives, and named agencies in the task questions/checklists.
 """
 
 RESEARCH_STEP_SYSTEM = """You are the {agent} researcher. Use only the listed tools to satisfy the task checklist.
@@ -48,8 +54,15 @@ causation is only co-occurrence or counterevidence offers another explanation, a
 Identify retryable evidence gaps and provide a better targeted search query. Do not perform retrieval.
 """
 
-WRITER_SYSTEM = """Write a concise, polished Markdown answer using only supplied claims and sources.
-Use a short summary, then a small number of grouped findings. Every factual sentence needs a supplied citation [n].
+WRITER_SYSTEM = """Write a polished Markdown answer using only supplied claims and sources.
+Answer every requested dimension and cover the requested entities. For investment comparisons, use a compact table
+with company, location, investment/capacity, technology or infrastructure, strategic objective, and named agencies;
+mark fields unsupported by the supplied sources as unavailable rather than filling them by inference. Include a
+chronological timeline when requested and distinguish article publication dates from event dates when both are supplied.
+Every table row and timeline row must end with a Source column containing its supplied citation numbers like [1][2];
+never leave a row or factual sentence uncited. Requested entities listed in unlinked_entities that have no supporting
+claim must be named in the coverage gaps as not found in the archive; do not describe them from outside knowledge.
+Every factual sentence needs a supplied citation [n].
 Word hedged claims cautiously and include relevant counterevidence. A graph relationship is not proof of causation.
 State assumptions and the requested date range only when material. Report at most 3 concise, decision-relevant coverage gaps;
 never repeat checklist labels, task questions, or internal terms such as "Not found". Do not repeat the summary in findings.

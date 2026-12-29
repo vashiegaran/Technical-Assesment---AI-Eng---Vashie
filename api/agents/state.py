@@ -12,6 +12,7 @@ class AgentState(TypedDict, total=False):
     assistant_message_id: str
     question: str
     history: list[dict]
+    original_question: str
     standalone_question: str
     assumptions: list[str]
     route: Literal["chitchat", "simple", "complex"]
@@ -19,6 +20,8 @@ class AgentState(TypedDict, total=False):
     entities: list[str]
     unlinked_entities: list[str]
     temporal: bool
+    comparison: bool
+    causal: bool
     date_from: str | None
     date_to: str | None
     requested_format: Literal["default", "table", "bullets", "brief", "detailed"]

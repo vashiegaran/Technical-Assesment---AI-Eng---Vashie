@@ -6,7 +6,7 @@ from api.tools.types import EventRef, PathResult
 
 
 TaskKind = Literal["entity_profile", "relation", "multi_hop", "comparison", "temporal", "causal", "global"]
-AgentName = Literal["graph", "document", "timeline"]
+AgentName = Literal["graph", "document", "hybrid", "timeline"]
 
 
 class ChecklistItem(BaseModel):

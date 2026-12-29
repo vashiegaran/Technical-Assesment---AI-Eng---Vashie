@@ -21,7 +21,10 @@ def planner_node(state: dict, config: dict) -> dict:
         match = next(iter(link_entities(context.tool_ctx, name, limit=1)), None)
         if match:
             entity_refs.append({"name": match.name, "type": match.type, "description": match.description})
-    payload = {"question": state["standalone_question"], "entities": entity_refs or names,
+    original_question = state.get("original_question") or state["standalone_question"]
+    payload = {"question": original_question, "standalone_question": state["standalone_question"],
+               "comparison": state.get("comparison", False), "temporal": state.get("temporal", False),
+               "causal": state.get("causal", False), "entities": entity_refs or names,
                "date_from": state.get("date_from"), "date_to": state.get("date_to"),
                "assumptions": state.get("assumptions", []), "today": context.tool_ctx.today.isoformat(),
                "escalated": state.get("escalated", False)}
@@ -39,11 +42,20 @@ def planner_node(state: dict, config: dict) -> dict:
         output = mock_planner(state["standalone_question"], entities=names,
                               date_from=state.get("date_from"), date_to=state.get("date_to"))
 
-    planned = output.tasks[:MAX_TASKS]
+    planned = list(output.tasks)
+    if state.get("comparison") and not any(item.kind == "comparison" for item in planned):
+        planned.append(PlannedTask(question=original_question, kind="comparison", entities=names))
+    if state.get("temporal") and not any(item.kind == "temporal" for item in planned):
+        planned.append(PlannedTask(question=f"Build a chronological timeline of: {original_question}",
+                                   kind="temporal", entities=names))
+    priority = {"temporal": 0, "comparison": 1, "causal": 2}
+    planned.sort(key=lambda item: priority.get(item.kind, 3))
     canonical_names = {name.casefold(): name for name in names}
     tasks = []
     seen = set()
     for candidate in planned:
+        if len(tasks) >= MAX_TASKS:
+            break
         filtered_entities = [canonical_names[name.casefold()] for name in candidate.entities
                              if name.casefold() in canonical_names]
         if not filtered_entities:
@@ -61,7 +73,8 @@ def planner_node(state: dict, config: dict) -> dict:
         inherited_from = state.get("date_from")
         inherited_to = state.get("date_to")
         task_start, task_end = _task_dates(candidate, inherited_from, inherited_to)
-        agent = "timeline" if kind == "temporal" else "document" if kind == "causal" else "graph"
+        agent = ("timeline" if kind == "temporal" else "document" if kind == "causal"
+             else "hybrid" if kind == "comparison" else "graph")
         task_id = f"t{len(tasks) + 1}"
         tasks.append(Task(
             id=task_id, question=candidate.question, kind=kind, agent=agent, entities=filtered_entities,
@@ -76,7 +89,8 @@ def planner_node(state: dict, config: dict) -> dict:
             if kind in {"relation", "multi_hop"} and len(names) < 2:
                 kind = "entity_profile"
             task_id = f"t{len(tasks) + 1}"
-            agent = "timeline" if kind == "temporal" else "document" if kind == "causal" else "graph"
+            agent = ("timeline" if kind == "temporal" else "document" if kind == "causal"
+                     else "hybrid" if kind == "comparison" else "graph")
             tasks.append(Task(id=task_id, question=candidate.question, kind=kind, agent=agent,
                               entities=list(names), date_from=state.get("date_from"), date_to=state.get("date_to"),
                               checklist=build_checklist(task_id, kind, list(names))))

@@ -37,7 +37,7 @@ def build_checklist(task_id: str, kind: TaskKind, entities: list[str], extras=()
         items = [("connecting path found", "path_found", True), ("evidence for each hop", "evidence_per_hop", True),
                  ("at least 2 sources", "min_sources:2", True)]
     elif kind == "comparison":
-        items = [(f"facts for {name}", f"entity_covered:{name}", True) for name in entities[:2]]
+        items = [(f"facts for {name}", f"entity_covered:{name}", True) for name in entities]
         items.append(("at least 2 sources", "min_sources:2", True))
     elif kind == "temporal":
         items = [("what happened", "has_event", True), ("when (dated)", "has_date", True),

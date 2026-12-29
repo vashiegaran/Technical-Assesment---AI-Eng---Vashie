@@ -86,27 +86,33 @@ def intent_node(state: dict, config: dict) -> dict:
         if note:
             assumptions.append(note)
     route = output.route
+    comparison = output.comparison or bool(re.search(r"\b(compare|comparison|versus|vs\.?)\b", question, re.I))
+    temporal = output.temporal or bool(re.search(r"\b(timeline|chronolog(?:y|ical)|over time|history)\b", question, re.I))
+    causal = output.causal or bool(_CAUSAL.search(question))
     clauses = re.split(r"[;?]|\band\b", output.standalone_question, flags=re.I)
     question_clauses = sum(bool(_QUESTION_WORD.search(clause)) for clause in clauses)
     spans_years = bool(date_from and date_to and int(date_to[:4]) - int(date_from[:4]) >= 1)
     if route == "simple" and (question_clauses >= 2 or spans_years or output.comparison
-                              or re.search(r"\bcompare\b", question, re.I)):
+                              or comparison):
         route = "complex"
     simple_kind = output.simple_kind if route == "simple" else None
     if route == "simple" and simple_kind is None:
         simple_kind = _infer_simple_kind(linked, output.standalone_question)
     needs_skeptic = route == "complex" and (
-        output.causal or output.is_claim or output.comparison or bool(_CAUSAL.search(output.standalone_question))
+        causal or output.is_claim or comparison or bool(_CAUSAL.search(output.standalone_question))
     )
     result = {
         "history": history,
+        "original_question": question,
         "standalone_question": output.standalone_question or question,
         "assumptions": assumptions,
         "route": route,
         "simple_kind": simple_kind,
         "entities": linked,
         "unlinked_entities": list(dict.fromkeys(unresolved)),
-        "temporal": output.temporal,
+        "temporal": temporal,
+        "comparison": comparison,
+        "causal": causal,
         "date_from": date_from,
         "date_to": date_to,
         "requested_format": output.requested_format,

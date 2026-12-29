@@ -7,7 +7,7 @@ from threading import Event
 from api.agents.checklists import build_checklist
 from api.agents.context import RequestContext
 from api.agents.evidence import EvidenceStore
-from api.agents.nodes.research import research_node
+from api.agents.nodes.research import _inject_task_constraints, _seed_actions, research_node
 from api.agents.types import Task
 from api.db import initialize_database
 from api.llm.usage import UsageLedger
@@ -66,6 +66,44 @@ class ResearchAgentTests(unittest.TestCase):
         self.assertTrue(any(call.tool == "hybrid_search" for call in finding.tool_calls))
         self.assertTrue(any(event == "finding" for event, _ in self.events))
 
+    def test_comparison_research_combines_article_and_graph_search(self):
+        worker = FakeWorker(chunk_results={
+            "dense": [
+                {"chunk_id": "c41", "article_id": "a2", "position": 0,
+                 "text": "Nvidia and Malaysia announced a data centre project.", "score": 0.9},
+                {"chunk_id": "c52", "article_id": "a3", "position": 0,
+                 "text": "Malaysia's semiconductor ecosystem includes Nvidia.", "score": 0.8},
+            ],
+            "sparse": [],
+        })
+        config, _context = self.make_config(worker)
+        task = Task(id="t4", question="Compare Nvidia and Malaysia investments.", kind="comparison", agent="hybrid",
+                    entities=["Nvidia", "Malaysia"], checklist=build_checklist(
+                        "t4", "comparison", ["Nvidia", "Malaysia"]))
+        finding = research_node({"task": task, "round": 0}, config)["findings"][0]
+        self.assertIn("hybrid_search", [call.tool for call in finding.tool_calls])
+        self.assertIn("graph_search", [call.tool for call in finding.tool_calls])
+        self.assertTrue(finding.claims)
+
+    def test_hybrid_search_arguments_are_clamped_to_the_tool_schema(self):
+        entities = ["ASE", "Google", "AWS", "ByteDance", "Bridge", "AirTrunk", "YTL"]
+        task = Task(id="t7", question="Compare these.", kind="comparison", agent="hybrid", entities=entities,
+                    checklist=build_checklist("t7", "comparison", entities))
+        args = _inject_task_constraints(task, "hybrid_search", {"entities": entities, "limit": "many", "extra": 1})
+        self.assertEqual(args["entities"], entities[:5])
+        self.assertEqual(args["query"], "Compare these.")
+        self.assertEqual(args["limit"], 20)
+        self.assertNotIn("extra", args)
+
+    def test_comparison_seed_batches_entities_to_tool_limit(self):
+        entities = ["ASE", "Google", "AWS", "ByteDance", "Bridge", "AirTrunk", "YTL"]
+        task = Task(id="t6", question="Compare these investments.", kind="comparison", agent="hybrid",
+                    entities=entities, checklist=build_checklist("t6", "comparison", entities))
+        actions = _seed_actions(task, None)
+        document_actions = [args for tool, args in actions if tool == "hybrid_search"]
+        self.assertEqual([len(args["entities"]) for args in document_actions], [5, 2])
+        self.assertEqual([args["entities"] for args in document_actions], [entities[:5], entities[5:]])
+
     def test_timeline_researcher_is_deterministic_and_reports_missing_year(self):
         config, _context = self.make_config(FakeWorker())
         task = Task(id="t2", question="What happened from 2023 to 2025?", kind="temporal", agent="timeline",
@@ -76,6 +114,16 @@ class ResearchAgentTests(unittest.TestCase):
         self.assertEqual(len(finding.claims), 3)
         self.assertIn("No events found for 2024", finding.gaps)
         self.assertEqual([call.tool for call in finding.tool_calls], ["timeline_search"])
+
+    def test_timeline_research_batches_more_than_five_entities(self):
+        config, _context = self.make_config(FakeWorker())
+        entities = ["Nvidia", "Malaysia", "ASE", "Google", "AWS", "ByteDance"]
+        task = Task(id="t5", question="Build timeline", kind="temporal", agent="timeline", entities=entities,
+                    checklist=build_checklist("t5", "temporal", entities))
+        finding = research_node({"task": task, "round": 0}, config)["findings"][0]
+        self.assertEqual(len(finding.tool_calls), 2)
+        self.assertEqual(finding.tool_calls[0].args["entities"], entities[:5])
+        self.assertEqual(finding.tool_calls[1].args["entities"], entities[5:])
 
     def test_failure_is_returned_as_finding_gap(self):
         worker = FakeWorker()

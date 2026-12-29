@@ -8,6 +8,7 @@ from api.agents.evidence import EvidenceStore
 from api.agents.mocks import mock_intent
 from api.agents.nodes import intent as intent_module
 from api.agents.nodes.intent import chitchat_node, intent_node
+from api.agents.state import AgentState
 from api.db import write_transaction
 from api.llm.usage import UsageLedger
 from api.tests.agent_fixtures import FakeLLM, FakeModels, build_fixture_db
@@ -90,6 +91,23 @@ class IntentNodeTests(unittest.TestCase):
         self.assertEqual(result["route"], "complex")
         self.assertEqual(result["requested_format"], "table")
         self.assertEqual(result["date_from"], "2023-01-01")
+
+    def test_every_intent_result_key_is_declared_in_graph_state(self):
+        self.use_mock_client()
+        result = intent_node({"question": "Compare Nvidia and AMD between 2023 and 2025?"}, self.config)
+        self.assertEqual(set(result) - set(AgentState.__annotations__), set())
+
+    def test_original_question_and_comparison_requirements_reach_planner_state(self):
+        question = "Compare ASE and Google by location, then build a chronological timeline."
+        self.client.json_scripts["agent_intent"] = [{
+            "standalone_question": "How is Malaysia developing its semiconductor ecosystem?",
+            "assumptions": [], "route": "complex", "entities": ["ASE", "Google"],
+            "temporal": False, "comparison": False,
+        }]
+        result = intent_node({"question": question}, self.config)
+        self.assertEqual(result["original_question"], question)
+        self.assertTrue(result["comparison"])
+        self.assertTrue(result["temporal"])
 
     def test_fallback_on_llm_failure_and_chitchat_emits_only_tokens(self):
         self.client.json_scripts["agent_intent"] = [RuntimeError("provider secret")]
