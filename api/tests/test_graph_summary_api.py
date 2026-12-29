@@ -50,7 +50,7 @@ class GraphSummaryApiTests(unittest.TestCase):
                 [("active", "Active", 0), ("deleting", "Deleting", 1)],
             )
             connection.executemany(
-                "INSERT INTO chunks (id, article_id, position, text, token_count) VALUES (?, ?, 0, 'private chunk text', 1)",
+                "INSERT INTO chunks (id, article_id, position, text, token_count) VALUES (?, ?, 0, 'Alpha expanded its plant.', 1)",
                 [("c1", "active"), ("c2", "deleting")],
             )
             connection.executemany("INSERT INTO chunk_entities (chunk_id, entity_id) VALUES (?, 'a')", [("c1",), ("c2",)])
@@ -60,8 +60,12 @@ class GraphSummaryApiTests(unittest.TestCase):
             )
         response = self.client.get("/api/graph/entities/a/summary")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), generate_graph_summaries(self.path)["entities"][0])
+        self.assertEqual(response.json(), generate_graph_summaries(self.path, include_excerpts=True)["entities"][0])
         self.assertEqual(response.json()["article_ids"], ["active"])
         self.assertEqual(response.json()["description_source"], "unknown")
-        self.assertNotIn("private chunk text", response.text)
+        self.assertEqual(response.json()["mentions"][0]["article_title"], "Active")
+        self.assertEqual(response.json()["mentions"][0]["excerpt"], "Alpha expanded its plant.")
+        self.assertEqual(response.json()["relationships"][0]["source_name"], "Alpha")
+        self.assertEqual(response.json()["relationships"][0]["target_name"], "Beta")
+        self.assertNotIn("deleting", response.text)
         self.assertEqual(self.client.get("/api/graph/entities/missing/summary").status_code, 404)

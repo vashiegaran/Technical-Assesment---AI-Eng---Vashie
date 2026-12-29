@@ -1,7 +1,7 @@
 """Deterministic, extractive graph summaries from a consistent SQLite snapshot.
 
-Descriptions and relationship types are stored data, not verified claims. Chunk
-text is never included. No summaries are persisted; regenerate after changes.
+Descriptions and relationship types are stored data, not verified claims. Source
+excerpts are opt-in and bounded. Summaries are not persisted.
 """
 
 from collections import defaultdict
@@ -56,14 +56,15 @@ def _relationship_text(relationships: list[dict], entities: dict) -> str:
     return json.dumps(records, ensure_ascii=False)
 
 
-def generate_graph_summaries(database_path: Path) -> dict:
+def generate_graph_summaries(database_path: Path, *, include_excerpts: bool = False) -> dict:
     """Return entity and community extractive summaries from one read snapshot.
 
     Entity mentions and relationship rows carry their own source IDs; aggregate
     IDs are only a navigation union, not citations for descriptions or every
     member. Descriptions have unknown provenance. Article evidence is bounded,
     prioritizes distinct articles, and excludes deletion-requested articles.
-    Results can become stale as soon as the read transaction ends.
+    Excerpts are included only for an entity details request. Results can become
+    stale as soon as the read transaction ends.
     """
     with read_connection(Path(database_path)) as connection:
         connection.execute("BEGIN")
@@ -71,14 +72,23 @@ def generate_graph_summaries(database_path: Path) -> dict:
             "SELECT id, name, type, description, community_id FROM entities ORDER BY id"
         ).fetchall()
         communities = connection.execute("SELECT id FROM communities ORDER BY id").fetchall()
+        excerpt_columns = ("substr(c.text, 1, 1200) AS excerpt, length(c.text) > 1200 AS excerpt_truncated "
+                           if include_excerpts else "NULL AS excerpt, 0 AS excerpt_truncated ")
         mentions = connection.execute(
-            "SELECT ce.entity_id, c.id AS chunk_id, c.article_id FROM chunk_entities ce "
+            "SELECT ce.entity_id, c.id AS chunk_id, c.article_id, c.position AS chunk_position, "
+            "a.title AS article_title, a.url AS article_url, a.publisher, a.published_at, "
+            + excerpt_columns +
+            "FROM chunk_entities ce "
             "JOIN chunks c ON c.id = ce.chunk_id JOIN articles a ON a.id = c.article_id "
             "WHERE a.deletion_requested = 0 ORDER BY ce.entity_id, c.article_id, c.id"
         ).fetchall()
         relationships = connection.execute(
-            "SELECT r.id, r.source_id, r.target_id, r.type, r.source, r.chunk_id, c.article_id "
-            "FROM relationships r LEFT JOIN chunks c ON c.id = r.chunk_id "
+            "SELECT r.id, r.source_id, r.target_id, r.type, r.confidence, r.source, r.chunk_id, c.article_id, "
+            "c.position AS chunk_position, a.title AS article_title, a.url AS article_url, "
+            "a.publisher, a.published_at, source.type AS source_type, target.type AS target_type, "
+            + excerpt_columns +
+            "FROM relationships r JOIN entities source ON source.id = r.source_id "
+            "JOIN entities target ON target.id = r.target_id LEFT JOIN chunks c ON c.id = r.chunk_id "
             "LEFT JOIN articles a ON a.id = c.article_id "
             "WHERE r.chunk_id IS NULL OR (c.id IS NOT NULL AND a.deletion_requested = 0) "
             "ORDER BY r.id"
@@ -88,7 +98,8 @@ def generate_graph_summaries(database_path: Path) -> dict:
     mentions_by_entity = defaultdict(list)
     for row in mentions:
         mentions_by_entity[row["entity_id"]].append({
-            "chunk_id": row["chunk_id"], "article_id": row["article_id"],
+            key: row[key] for key in ("chunk_id", "article_id", "chunk_position", "article_title", "article_url",
+                                       "publisher", "published_at", "excerpt", "excerpt_truncated")
         })
     relations_by_entity = defaultdict(list)
     relations_by_community = defaultdict(list)
@@ -96,6 +107,8 @@ def generate_graph_summaries(database_path: Path) -> dict:
         if row["source_id"] not in by_id or row["target_id"] not in by_id:
             continue
         relation = dict(row)
+        relation["source_name"] = by_id[row["source_id"]]["name"]
+        relation["target_name"] = by_id[row["target_id"]]["name"]
         relations_by_entity[row["source_id"]].append(relation)
         relations_by_entity[row["target_id"]].append(relation)
         source_community = by_id[row["source_id"]]["community_id"]
@@ -151,9 +164,9 @@ def generate_graph_summaries(database_path: Path) -> dict:
     return {"entities": entity_results, "communities": community_results}
 
 
-def generate_entity_summaries(database_path: Path) -> list[dict]:
+def generate_entity_summaries(database_path: Path, *, include_excerpts: bool = False) -> list[dict]:
     """Return entity summaries from a read-only snapshot."""
-    return generate_graph_summaries(database_path)["entities"]
+    return generate_graph_summaries(database_path, include_excerpts=include_excerpts)["entities"]
 
 
 def generate_community_summaries(database_path: Path) -> list[dict]:

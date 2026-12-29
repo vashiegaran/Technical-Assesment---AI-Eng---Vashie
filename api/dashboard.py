@@ -3,10 +3,7 @@ import json
 
 from api.config import DATABASE_PATH
 from api.db import read_connection
-from api.graph.summaries import (
-    MAX_DESCRIPTION_LENGTH, MAX_ENTITY_EVIDENCE, MAX_ENTITY_RELATIONSHIPS,
-    _ids, _relationship_text, _select_evidence, _select_relationships, _sources,
-)
+from api.graph.summaries import generate_entity_summaries
 
 
 ARTICLE_STATUSES = frozenset({"pending", "processing", "completed", "failed"})
@@ -167,45 +164,8 @@ def get_graph(*, database_path: Path = DATABASE_PATH, limit: int = 300) -> dict:
 
 
 def get_entity_summary(entity_id: str, *, database_path: Path = DATABASE_PATH) -> dict | None:
-    with read_connection(database_path) as connection:
-        connection.execute("BEGIN")
-        row = connection.execute(
-            "SELECT id, name, type, description, community_id FROM entities WHERE id = ?", (entity_id,)
-        ).fetchone()
-        if row is None:
-            return None
-        mentions = [dict(mention) for mention in connection.execute(
-            "SELECT c.id AS chunk_id, c.article_id FROM chunk_entities ce "
-            "JOIN chunks c ON c.id = ce.chunk_id JOIN articles a ON a.id = c.article_id "
-            "WHERE ce.entity_id = ? AND a.deletion_requested = 0 ORDER BY c.article_id, c.id", (entity_id,)
-        )]
-        rows = connection.execute(
-            "SELECT r.id, r.source_id, r.target_id, r.type, r.source, r.chunk_id, c.article_id, "
-            "source.name AS source_name, target.name AS target_name "
-            "FROM relationships r JOIN entities source ON source.id = r.source_id "
-            "JOIN entities target ON target.id = r.target_id "
-            "LEFT JOIN chunks c ON c.id = r.chunk_id LEFT JOIN articles a ON a.id = c.article_id "
-            "WHERE (r.source_id = ? OR r.target_id = ?) "
-            "AND (r.chunk_id IS NULL OR (c.id IS NOT NULL AND a.deletion_requested = 0)) ORDER BY r.id",
-            (entity_id, entity_id),
-        ).fetchall()
-    names = {item["source_id"]: {"name": item["source_name"]} for item in rows}
-    names.update({item["target_id"]: {"name": item["target_name"]} for item in rows})
-    relationships = [{key: item[key] for key in ("id", "source_id", "target_id", "type", "source", "chunk_id", "article_id")}
-                     for item in rows]
-    evidence = _select_evidence(mentions, MAX_ENTITY_EVIDENCE)
-    relationships = _select_relationships(relationships, MAX_ENTITY_RELATIONSHIPS)
-    chunk_ids, article_ids = _ids(_sources(evidence, relationships))
-    description = " ".join(row["description"].split())[:MAX_DESCRIPTION_LENGTH] or None if row["description"] else None
-    summary = f"Extractive entity record: {json.dumps(row['name'], ensure_ascii=False)} ({row['type']})."
-    if description:
-        summary += f" Stored description (unattributed): {json.dumps(description, ensure_ascii=False)}."
-    summary += f" {len(evidence)} selected mention(s); {len(relationships)} recorded relationship(s)."
-    if relationships:
-        summary += f" Recorded relationships: {_relationship_text(relationships, names)}."
-    return {"entity_id": row["id"], "name": row["name"], "type": row["type"], "description": description,
-            "description_source": "unknown", "community_id": row["community_id"], "summary": summary,
-            "mentions": evidence, "relationships": relationships, "chunk_ids": chunk_ids, "article_ids": article_ids}
+    return next((item for item in generate_entity_summaries(database_path, include_excerpts=True)
+                 if item["entity_id"] == entity_id), None)
 
 
 def list_events(*, database_path: Path = DATABASE_PATH, start_date=None, end_date=None,
