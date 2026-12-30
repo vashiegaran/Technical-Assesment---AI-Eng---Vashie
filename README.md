@@ -21,6 +21,14 @@ The first build and launch downloads packages and local embedding models and may
 
 No API key is needed: without one, the app uses mock text generation while retrieval and graph processing run locally. To enable a real provider, create a root `.env` file with `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` before starting Compose. Provider calls can incur charges and send document and question text to that provider. Do not commit `.env`.
 
+To switch from mock to OpenAI once Docker is running and the key is in `.env`:
+
+1. If you added the key after starting Docker, recreate the API container with `docker compose up -d --force-recreate api`.
+2. Open [http://localhost:3000](http://localhost:3000) and go to **Settings**.
+3. Set **Provider** to `openai`.
+4. Set **Primary model** and **Fast model** to `gpt-4o-mini` (with the hyphen).
+5. Click **Save settings**.
+
 The assessment dataset should be committed separately under `dataset/`:
 
 ```text
