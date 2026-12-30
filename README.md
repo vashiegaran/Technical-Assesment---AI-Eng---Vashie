@@ -29,28 +29,36 @@ To switch from mock to OpenAI once Docker is running and the key is in `.env`:
 4. Set **Primary model** and **Fast model** to `gpt-4o-mini` (with the hyphen).
 5. Click **Save settings**.
 
-The assessment dataset should be committed separately under `dataset/`:
-
-```text
-dataset/
-	article-01.html
-	article-02.html
-	report-03.docx
-	...
-```
-
 The assessment does not require a pre-built seed snapshot. After startup, open **Documents**, select the files from `dataset/`, and upload them. Wait until every document shows `completed` before asking questions. The upload control accepts PDF, TXT, HTML, DOCX and XLSX files up to **10 MiB per file**.
-
-A dataset of about **200 MB total is acceptable**, but keep each file below 10 MiB for this application. GitHub also rejects normal Git files larger than 100 MB, so split oversized documents or use Git LFS. The dataset is separate from `data/`, which contains local runtime files and should not be committed.
 
 ## Assessment Overview
 
 1. **Architecture:** The app has a Next.js dashboard, FastAPI API, SQLite, local Qdrant index, NetworkX graph and background ingestion worker. See the in-app [ingestion flow](http://localhost:3000/how-it-works?flow=ingestion) and [chat flow](http://localhost:3000/how-it-works?flow=chat) after starting it.
 2. **Domain and sources:** Malaysia's semiconductor, AI and data-centre investment ecosystem; the corpus in `dataset/` is 31 saved public company and Malaysian Investment Development Authority (MIDA) web pages.
-3. **Knowledge graph:** Entities are nodes; sourced, confidence-scored relationships are edges. The graph uses PageRank and Leiden communities. Details are in [docs/design/02_DATA_MODEL.md](docs/design/02_DATA_MODEL.md).
+3. **Knowledge graph:** Entities are nodes; sourced, confidence-scored relationships are edges. The graph uses PageRank and Leiden communities. The schema diagram is in [docs/design/02_DATA_MODEL.md](docs/design/02_DATA_MODEL.md). The interactive force-directed graph with community colours and edge relationships is in the app's **Graph** view after startup, with mini-graphs in chat answers and entity cards.
 4. **RAG design:** Dense and BM25 search are combined with graph and path retrieval, reranking and citation evidence. See [docs/design/04_RETRIEVAL.md](docs/design/04_RETRIEVAL.md).
 5. **Agent workflow:** Intent routing and planning lead to parallel graph/document/timeline research. The Reviewer checks merged evidence and can delegate up to two focused follow-ups to the existing research agents in one bounded round; it then reviews the returned evidence before answer writing and citation verification. The step-by-step diagram is in the dashboard's **How it works** view.
-6. **API:** FastAPI routes are listed at [http://localhost:8000/docs](http://localhost:8000/docs) when running.
+6. **API:** FastAPI routes; interactive docs are at [http://localhost:8000/docs](http://localhost:8000/docs) when running.
+
+	| Method | Endpoint | Purpose |
+	|---|---|---|
+	| `POST` | `/api/query` | Ask a question and get the full answer with citations |
+	| `POST` | `/api/query/stream` | Same, streamed as server-sent events with agent progress |
+	| `GET` | `/api/conversations`, `/api/conversations/{id}` | Chat history |
+	| `DELETE` | `/api/conversations/{id}` | Delete a conversation |
+	| `POST` | `/api/messages/{id}/evaluation` | Score an answer (relevance and grounding) |
+	| `GET` | `/api/evaluations` | List answer evaluations |
+	| `POST` | `/api/documents` | Upload a document for ingestion |
+	| `GET` | `/api/documents`, `/api/documents/{id}`, `/api/documents/{id}/original` | List, inspect and download documents |
+	| `POST` | `/api/documents/{id}/retry` | Retry a failed ingestion |
+	| `DELETE` | `/api/documents/{id}` | Delete a document and its derived data |
+	| `GET` | `/api/graph` | Knowledge graph nodes, edges and communities |
+	| `GET` | `/api/graph/entities/{id}/summary` | Entity neighbourhood and evidence |
+	| `GET`, `POST` | `/api/graph/entities/{id}/wikidata-status`, `/wikidata-retry` | Wikidata link status and retry |
+	| `GET` | `/api/search/chunks`, `/api/search/derived` | Hybrid search over chunks and derived items |
+	| `GET` | `/api/events` | Dated events for the timeline |
+	| `GET`, `PUT` | `/api/settings` | Read and update provider and model settings |
+	| `GET` | `/api/health` | Status, counts, queue and readiness |
 7. **Setup:** The Docker Compose quickstart above runs on Windows, macOS and Linux. After starting, upload the committed `dataset/` files through **Documents**.
 8. **Sample queries and responses:** Two real responses from the full `dataset/` are shown in [Sample queries and responses](#sample-queries-and-responses) below.
 9. **Challenges, learnings and design choices:**
