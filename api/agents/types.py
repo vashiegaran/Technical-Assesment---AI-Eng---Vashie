@@ -211,6 +211,13 @@ class ClaimFlag(BaseModel):
     flag: Literal["ok", "hedge", "unsupported"]
 
 
+class ReviewFollowup(BaseModel):
+    task_id: str = Field(min_length=2, max_length=32)
+    question: str = Field(min_length=8, max_length=500)
+    reason: str = Field(default="", max_length=200)
+
+
 class ReviewJudgement(BaseModel):
     claim_flags: list[ClaimFlag] = Field(default_factory=list)
     review_notes: list[str] = Field(default_factory=list, max_length=8)
+    followups: list[ReviewFollowup] = Field(default_factory=list, max_length=2)

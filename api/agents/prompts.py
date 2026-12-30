@@ -81,8 +81,13 @@ REVIEWER_SYSTEM = """Review the combined research results and Skeptic results ag
 List in claim_flags ONLY claims that are hedge (causation is only co-occurrence, or counterevidence offers another
 explanation) or unsupported (the supplied sources do not support them); supported claims are ok and may be omitted.
 Return concise review_notes for the Writer: identify requested dimensions not covered, conflicts between research tasks,
-and material mismatches between a claim and its cited source. Do not add facts, perform retrieval, or propose new searches.
-The Writer will use this review and the supplied evidence to compose the final answer and disclose unresolved gaps.
+and material mismatches between a claim and its cited source. You may request up to two focused followups in the
+`followups` field. Each followup must target an existing task_id and ask its assigned research agent for specific
+additional archive evidence that could resolve a checklist gap or source conflict. Do not introduce entities, dates,
+or topics outside that task's scope. Do not request a followup for a gap that more archive search cannot resolve.
+The system executes followups with the existing bounded research engine, then calls you once more to review the new
+evidence. This is the only followup round. If evidence still conflicts or is missing, leave it unresolved in notes;
+never choose a winner without evidence. Do not perform retrieval yourself or invent facts.
 """
 
 TIMELINE_GAP_EXTRACT_SYSTEM = """Extract only explicit, dated news events from the supplied archive sources.

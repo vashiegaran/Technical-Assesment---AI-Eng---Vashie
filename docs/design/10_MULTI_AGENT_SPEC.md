@@ -180,7 +180,7 @@ flowchart TD
 
 - Stage order is **sequential**. Inside the research stage, tasks run **in parallel** (max 3).
 - Timeline Researcher may run up to **two** bounded gap-search rounds, recomputing timeline gaps after each extraction.
-- Reviewer runs once after Merge and Skeptic. It returns claim flags, checklist gaps, and concise guidance to Writer; it does not dispatch research.
+- Reviewer runs after Merge and Skeptic. It may delegate up to two scoped follow-up tasks through Research once; follow-up findings are re-merged and Skeptic/Reviewer run again before Writer.
 - Every node is wrapped by `traced_node` (§9.3): it emits progress events, records timings, checks
   cancellation and the deadline.
 
@@ -1433,19 +1433,28 @@ unavailable."`.
 ### 8.8 Agent 6 — Reviewer (`nodes/reviewer.py`)
 
 **Input:** original question, planned tasks and checklist status, merged claims with their cited source text,
-and Skeptic challenges. The Reviewer does not call retrieval tools or dispatch more research.
+and Skeptic challenges. The Reviewer does not call retrieval tools directly; it may delegate bounded follow-up
+tasks to the existing Research engine.
 
 **Code analysis:** unmet required checklist items become concise `unmet` gaps for the Writer. Claims with no
 source keys are marked `unsupported`. Any claim already challenged by the Skeptic is at least `hedge`.
 
-**LLM (fast, one call when reviewable claims exist):** returns `claim_flags` (`ok`, `hedge`, `unsupported`)
-and up to eight `review_notes`. The notes identify unanswered parts of the original question, cross-task conflicts,
-or material claim/source mismatches. They are guidance, not evidence; the Writer must ground the answer in supplied
-claims and sources. The Reviewer never invents facts or search instructions.
+**LLM (fast):** returns `claim_flags` (`ok`, `hedge`, `unsupported`), up to eight `review_notes`, and optionally
+up to two `ReviewFollowup` proposals. Each proposal must name an existing `task_id`, ask a focused archive-evidence
+question, and explain the gap or conflict it addresses. Follow-ups are allowed on the initial review only.
 
-**Output:** `Review(ready=True, unmet, claim_flags, notes)`. The graph proceeds directly to Writer. The Writer gets
-the full merged evidence, Skeptic verdicts, review notes, and unmet checklist items, then writes the answer once.
-On LLM failure, code/mock review still marks unsupported claims and reports checklist gaps. Emit SSE `review`.
+**Code scope guard:** unknown task IDs and duplicate requests are discarded. Each accepted follow-up copies the
+existing task's agent, entities and date range, preserves its checklist state, and adds a required follow-up evidence
+item. It is dispatched through the same Research engine, with the same per-branch step/tool limits, shared request
+budget, deadline and research reserve. At most two follow-ups run, in one round. The Reviewer then receives the
+re-merged findings once more. It must leave unresolved evidence conflicts or gaps visible; it cannot select a winner
+without evidence. Research executes retrieval; the Reviewer coordinates and judges.
+
+**Output:** `Review(ready=True, unmet, claim_flags, notes)` plus zero to two follow-up tasks. With no proposals,
+the graph proceeds to Writer. With proposals, follow-up findings are merged and reviewed one final time, then the
+Writer receives the full evidence, Skeptic verdicts, review notes and remaining checklist gaps. On LLM failure,
+mock/rule review still marks unsupported claims and reports checklist gaps; mock mode proposes bounded follow-ups
+for unmet checklist items or challenged claims. Emit SSE `review` for each review pass.
 
 ### 8.9 Agent 7 — Writer (`nodes/writer.py`)
 

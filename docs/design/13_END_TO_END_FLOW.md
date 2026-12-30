@@ -32,6 +32,7 @@ flowchart TD
     I --> J[Skeptic]
     J --> K[Reviewer]
     K --> L[Writer]
+   K -->|up to 2 focused follow-ups, one round| H1
     G --> L
     L --> M[Verify]
     M --> N[Views]
@@ -47,7 +48,7 @@ flowchart TD
 | Research (per task) | up to 3 decision calls (`fast`), 1 finalize, 1 per timeline extraction | Search the archive and collect evidence |
 | Merge | 0 | Combine findings and de-duplicate claims |
 | Skeptic | 2 (`fast`), often skipped | Look for counter-evidence |
-| Reviewer | 1 (`fast`) | Flag weak claims, note gaps |
+| Reviewer | 1 or 2 (`fast`) | Flag weak claims, note gaps, optionally delegate focused follow-up research once |
 | Writer | 1 (`strong`, streamed) | Write the cited answer |
 | Verify | 0 or 1 (`fast`) | Check the answer against its citations (report only) |
 | Views | 0 | Build the graph and timeline panels |
@@ -96,7 +97,7 @@ Code: `run_query` in `api/agents/runner.py`.
    - `ToolContext`: database path, ingestion worker (for the vector index), settings, today's date, ranking models.
    - `EvidenceStore`: a registry that gives every retrieved source a short handle (`E1`, `E2`, ...). LLMs cite handles, and code turns handles back into real sources.
    - `RequestContext`: bundles the above, plus the deadline and the cancel flag.
-4. **Initial state:** `question`, `gap_round = 0`, empty `findings`, `challenges`, `gaps`.
+4. **Initial state:** `question`, research `gap_round = 0`, Reviewer `review_round = 0`, empty `findings`, `challenges`, `gaps`.
 5. **Run the LangGraph workflow** (`build_graph` in `api/agents/graph.py`).
 6. **After the run:** write all traces to the database, compute metrics, build `QueryResponse`, emit `done`.
 
@@ -479,14 +480,17 @@ Output: a `Challenge` per claim (verdict, note, evidence, number of searches). T
 
 ## 12. Stage 6: Reviewer
 
-Code: `api/agents/nodes/reviewer.py`. The Reviewer **never searches or triggers more research**.
+Code: `api/agents/nodes/reviewer.py`. The Reviewer is an **agentic coordinator**, not a retrieval-tool caller: it judges the merged findings and may delegate focused follow-up tasks to the existing Research engine.
 
 1. **Code:** collect unmet required checklist items; mark any claim with no sources as `unsupported`.
-2. **LLM (`fast`, node `agent_reviewer`):** sees the question, the tasks and checklists, every claim with up to 1500 characters per source, its challenges, and the unmet items. It returns `claim_flags` listing only claims that are `hedge` (causation shown only as co-occurrence, or counter-evidence gives another explanation) or `unsupported`, plus short review notes for the Writer: dimensions not covered, conflicts between tasks, and claim-to-source mismatches.
-3. **Code:** a claim that has a `contradicts`, `alternative_explanation` or `weakens` challenge and would otherwise be `ok` becomes `hedge`. Unmet checklist texts are added to the gaps.
-4. **Mass-rejection guard (Code).** If the LLM flags more than half of all claims as `unsupported`, code re-checks each flagged claim against its own source text (the same word-overlap test Verify uses). A claim whose source text matches its wording is restored to `ok`; claims with no sources, or no match, stay `unsupported`. Claims are built from those same sources, so rejecting most of them is more likely a misjudgement than missing evidence. A warning is logged when this happens. This was added after one run in which all 15 claims were rejected and the Writer had nothing to write from.
+2. **LLM (`fast`, node `agent_reviewer`):** sees the question, plan and checklists, every claim with up to 1500 characters of each cited source, its Skeptic challenges, and the unmet items. It returns `claim_flags` for claims to hedge or mark unsupported and concise notes about uncovered dimensions, conflicts, and claim-to-source mismatches.
+3. **Optional follow-up proposal (LLM):** on the first review round only, it may request up to two focused archive-research follow-ups. Each proposal must target an existing task ID and describe an evidence question that could address an unmet checklist item or a source conflict. The Reviewer cannot call tools itself.
+4. **Scope and budget guard (Code):** reject unknown task IDs and duplicate requests; inherit the selected task's agent, entities, and date range; add a required evidence checklist item; and dispatch the copied task through the existing Research engine. At most one follow-up round is allowed. Research retains its own 3-decision-step and 5-tool-action branch caps, and the shared request budget, deadline, and downstream reserve remain in force.
+5. **Re-merge and re-review:** follow-up findings are appended, claims and checklists are merged, and the Skeptic/Reviewer stages run once more. Follow-up task IDs remain attached to their original scope so evidence can satisfy that task's checklist. Unresolved gaps or disagreements are left for the Writer to disclose; the system never picks a winner without evidence.
+6. **Code:** a claim that has a `contradicts`, `alternative_explanation` or `weakens` challenge and would otherwise be `ok` becomes `hedge`. Unmet checklist texts are added to the gaps.
+7. **Mass-rejection guard (Code).** If the LLM flags more than half of all claims as `unsupported`, code re-checks each flagged claim against its own source text (the same word-overlap test Verify uses). A claim whose source text matches its wording is restored to `ok`; claims with no sources, or no match, stay `unsupported`. A warning is logged. This was added after one run in which all 15 claims were rejected and the Writer had nothing to write from.
 
-Output: `review` (notes, unmet items, flags), updated claim flags, updated gaps. The flow always continues to the Writer.
+Output: `review` (notes, unmet items, flags), updated claim flags, updated gaps, and zero to two delegated follow-up tasks. If no follow-up is proposed, the flow continues directly to the Writer. Otherwise, it re-enters Research once, merges and reviews again, then continues to the Writer.
 
 ---
 
@@ -571,7 +575,7 @@ The data is made up to show how information changes between stages. The logic ma
 | Verify | Checks 14 sentences; one cites a source that does not mention a named entity, so it is reported |
 | Views, Save | Graph and timeline panels built; message and metadata stored; `done` event sent |
 
-In this example the LLM-call count by the code limits is at most about 19 (Intent 1, Planner 1, three research branches with up to 3 decision calls each, up to 2 text-claim calls, 1 timeline extraction, Skeptic 2, Reviewer 1, Writer 1, Verify up to 1), below the cap of 30. The limit is derived from the code. A measured run of the five-part test prompt used 19 to 20 calls (see `12_TEST_RESULTS.md`, Version 3). With a fourth task (a `lookup`) the limit rises by up to 4 calls; four research branches still fit inside the research share of the budget (a unit test checks this).
+In this example, without Reviewer follow-up, the LLM-call count by code limits is at most about 19 (Intent 1, Planner 1, three research branches with up to 3 decision calls each, up to 2 text-claim calls, 1 timeline extraction, Skeptic 2, Reviewer 1, Writer 1, Verify up to 1). One Reviewer follow-up round can add up to 2 Research branches (up to 3 decision calls and one finalize call each), a second Skeptic and Reviewer call, all subject to the shared 30-call/120k-token/150-second request limits and research reserve. A measured run of the five-part test prompt used 19 to 20 calls before this feature (see `12_TEST_RESULTS.md`, Version 3); these historical measurements do not include Reviewer follow-ups.
 
 ---
 
@@ -624,9 +628,9 @@ In this example the LLM-call count by the code limits is at most about 19 (Inten
 These are facts about the current behaviour, not decisions.
 
 - **Graph, Document and Timeline agents share one engine and all five tools.** A graph task that finds little can now call `hybrid_search` itself, and a document task can call the graph or timeline tools, but only when the model chooses to.
-- **Each task gets at most 3 LLM decision steps and 5 tool actions.** In the measured runs every branch used all 3 steps and none chose `finish` early, so later steps often added few new sources (see `12_TEST_RESULTS.md`, Version 3). Whether 2 steps would do is unmeasured.
+- **Each task gets at most 3 LLM decision steps and 5 tool actions.** A Reviewer follow-up is a new branch for an existing task and gets the same per-branch caps; at most two such branches are dispatched in one review round. In the historical measured runs every initial branch used all 3 steps and none chose `finish` early, so later steps often added few new sources (see `12_TEST_RESULTS.md`, Version 3). Follow-up quality and added cost have not yet been evaluated.
 - **LLM-judged checklist items such as "mechanism or link" were never marked met** in the measured runs, so the Reviewer still reports them as unmet.
 - **Relation paths and timeline events are still built by code** from edges and events. Text claims are written by an LLM from whatever article text the branch retrieved.
 - **The pre-LLM entity hints in Intent have not been measured** against running without them.
-- **`gap_round` is always 0** in the current flow. The Reviewer no longer sends work back to Research, so this value is legacy.
+- **Reviewer follow-up is bounded to one round and two tasks.** It reuses the target task's agent, entity/date scope and research limits; remaining conflicts are reported rather than retried indefinitely. This feature is implemented after the Version 3 measurements and is not yet covered by a live evaluation.
 - **Verification only reports.** It does not change the answer.

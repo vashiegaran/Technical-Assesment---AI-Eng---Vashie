@@ -93,7 +93,7 @@ def run_query(app_state, request, emit, cancelled: Event | None = None) -> Query
         emit("progress", {"node": "intent", "status": "started", "detail": warning})
     initial: AgentState = {"request_id": request_id, "conversation_id": conversation_id,
                            "user_message_id": user_message_id, "question": question,
-                           "gap_round": 0, "findings": [], "challenges": [], "gaps": []}
+                           "gap_round": 0, "review_round": 0, "findings": [], "challenges": [], "gaps": []}
     try:
         with usage_scope(ledger):
             final_state = compiled_graph().invoke(initial, {"configurable": {"request_context": request_context}})

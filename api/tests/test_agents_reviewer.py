@@ -62,6 +62,60 @@ class ReviewerTests(unittest.TestCase):
         self.assertIn("at least 2 sources", result["review"].unmet)
         self.assertEqual(result["review"].notes, ["State that no second source was found."])
 
+    def test_reviewer_dispatches_scoped_followup_once(self):
+        task = Task(id="t1", question="What happened to Nvidia in 2025?", kind="temporal", agent="timeline",
+                    entities=["Nvidia"], date_from="2025-01-01", date_to="2025-12-31",
+                    checklist=build_checklist("t1", "temporal", ["Nvidia"]))
+        task.checklist[0].met = True
+        self.context.client = FakeLLM(json_scripts={"agent_reviewer": [{
+            "claim_flags": [],
+            "review_notes": ["Find a dated report for the missing event."],
+            "followups": [{"task_id": "t1", "question": "Find an archive report identifying a dated Nvidia event in 2025.",
+                           "reason": "The event checklist is unmet."}],
+        }]})
+        result = reviewer_node({"plan": [task], "claims": [], "challenges": [],
+                                "merged_checklists": task.checklist, "findings": [], "review_round": 0,
+                                "gaps": []}, self.config)
+        self.assertEqual(result["review_round"], 1)
+        self.assertEqual(len(result["review_followup_tasks"]), 1)
+        followup = result["review_followup_tasks"][0]
+        self.assertEqual((followup.id, followup.agent, followup.kind, followup.entities,
+                          followup.date_from, followup.date_to),
+                         ("t1", "timeline", "temporal", ["Nvidia"], "2025-01-01", "2025-12-31"))
+        self.assertIn("Original task: What happened to Nvidia in 2025?", followup.question)
+        self.assertIn("Find an archive report", followup.question)
+        self.assertTrue(followup.checklist[0].met)
+        self.assertEqual(followup.checklist[-1].id, "t1.review1.1")
+        self.assertEqual(result["challenges"], [])
+
+    def test_reviewer_does_not_dispatch_a_second_followup_round(self):
+        task = Task(id="t1", question="Find Nvidia evidence", kind="entity_profile", agent="graph",
+                    entities=["Nvidia"], checklist=build_checklist("t1", "entity_profile", ["Nvidia"]))
+        self.context.client = FakeLLM(json_scripts={"agent_reviewer": [{
+            "claim_flags": [], "review_notes": [],
+            "followups": [{"task_id": "t1", "question": "Find another Nvidia archive source.",
+                           "reason": "Check source coverage."}],
+        }]})
+        result = reviewer_node({"plan": [task], "claims": [], "challenges": [],
+                                "merged_checklists": task.checklist, "findings": [], "review_round": 1,
+                                "gaps": []}, self.config)
+        self.assertEqual(result["review_round"], 1)
+        self.assertEqual(result["review_followup_tasks"], [])
+
+    def test_reviewer_ignores_unknown_followup_task_ids(self):
+        task = Task(id="t1", question="Find Nvidia evidence", kind="entity_profile", agent="graph",
+                    entities=["Nvidia"], checklist=build_checklist("t1", "entity_profile", ["Nvidia"]))
+        self.context.client = FakeLLM(json_scripts={"agent_reviewer": [{
+            "claim_flags": [], "review_notes": [],
+            "followups": [{"task_id": "outside-scope", "question": "Find unrelated evidence.",
+                           "reason": "Invalid target."}],
+        }]})
+        result = reviewer_node({"plan": [task], "claims": [], "challenges": [],
+                                "merged_checklists": task.checklist, "findings": [], "review_round": 0,
+                                "gaps": []}, self.config)
+        self.assertEqual(result["review_followup_tasks"], [])
+        self.assertEqual(result["review_round"], 0)
+
     def test_reviewer_reports_temporal_gap_without_dispatching_timeline(self):
         task = Task(id="t1", question="What happened to Nvidia in 2025?", kind="temporal", agent="timeline",
                     entities=["Nvidia"], date_from="2025-01-01", date_to="2025-12-31",
@@ -88,6 +142,25 @@ class ReviewerTests(unittest.TestCase):
                                 "merged_checklists": task.checklist, "findings": [], "gap_round": 0, "gaps": []},
                                self.config)
         self.assertTrue(result["review"].unmet)
+        self.assertGreaterEqual(len(result["review_followup_tasks"]), 1)
+        self.assertLessEqual(len(result["review_followup_tasks"]), 2)
+        self.assertTrue(all(task.agent == "timeline" for task in result["review_followup_tasks"]))
+
+    def test_mock_reviewer_requests_followup_for_conflicting_claim(self):
+        task = Task(id="t1", question="Did Nvidia plans change?", kind="causal", agent="document",
+                    entities=["Nvidia"], checklist=build_checklist("t1", "causal", ["Nvidia"]))
+        for item in task.checklist:
+            item.met = True
+        claim = Claim(id="k1", text="Nvidia changed plans", claim_type="causal", task_id="t1",
+                      found_by="document", source_keys=["c1"])
+        challenge = Challenge(claim_id="k1", verdict="alternative_explanation", evidence_keys=["c1"],
+                              note="A source reports another possible cause.", searches_run=1)
+        result = reviewer_node({"plan": [task], "claims": [claim], "challenges": [challenge],
+                                "merged_checklists": task.checklist, "findings": [], "review_round": 0,
+                                "gaps": []}, self.config)
+        self.assertLessEqual(len(result["review_followup_tasks"]), 2)
+        self.assertTrue(any("verify or contextualize" in task.question
+                    for task in result["review_followup_tasks"]))
 
     def test_reviewer_can_note_temporal_evidence_gaps(self):
         task = Task(id="t1", question="What happened to Nvidia in 2025?", kind="temporal", agent="timeline",

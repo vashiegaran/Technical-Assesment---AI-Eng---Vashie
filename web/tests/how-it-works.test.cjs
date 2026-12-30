@@ -120,3 +120,24 @@ test('step details show the actors, stage and limits of a step', () => {
   const stage = renderToStaticMarkup(React.createElement(StepDetails, { flow: ingestion, node: ingestion.nodes.find((node) => node.id === 'extract'), onSelect() {} }));
   assert.match(stage, /Documents page shows: extracting/);
 });
+
+test('chat flow explains that reviewers see cited chunk excerpts and answer markers map to source entries', () => {
+  const chat = flows.chat;
+  const research = chat.nodes.find((node) => node.id === 'research');
+  const reviewer = chat.nodes.find((node) => node.id === 'reviewer');
+  const writer = chat.nodes.find((node) => node.id === 'writer');
+  assert.equal(research.diagramTag, 'AGENTIC');
+  assert.match(research.what, /adaptive decide-act-observe loop/);
+  assert.equal(reviewer.diagramTag, 'REVIEW LOOP');
+  assert.match(reviewer.title, /delegate focused follow-ups/);
+  assert.match(reviewer.what, /up to two targeted follow-up searches/);
+  assert.match(reviewer.what, /does not call retrieval tools itself/);
+  assert.equal(chat.edges.find((edge) => edge.from === 'reviewer' && edge.to === 'research').mode, 'review-loop');
+  assert.match(chat.sections.find((section) => section.title === 'Where is the agentic behavior?').items[1][1],
+    /delegation-and-review cycle is capped at one round/);
+  assert.match(reviewer.what, /each claim with its source-chunk excerpts/);
+  assert.match(reviewer.what, /does not call retrieval tools itself/);
+  assert.match(writer.what, /Each number points to a Sources entry below the answer/);
+  assert.match(writer.what, /supporting chunk excerpt/);
+  assert.match(writer.what, /not just links or the article summary/);
+});

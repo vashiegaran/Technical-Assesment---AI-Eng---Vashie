@@ -79,23 +79,21 @@ The Settings page and `GET`/`PUT /api/settings` change these stored values:
 
 Switching provider resets any model you did not also change to that provider's defaults. Unknown keys and out-of-range values return 422. LLM calls can send document and question text to the provider and incur charges.
 
-## 3. Docker
+## 3. Docker (Windows, macOS and Linux)
 
-Install Docker Desktop with Linux containers, then:
+Install Docker Desktop on Windows or macOS, or Docker Engine plus the Compose v2 plugin on Linux. Start Docker, open a terminal in the repository root, then run the same commands on all three platforms:
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\docker.ps1
+```sh
+docker compose up --build -d
+docker compose logs -f
+docker compose down
 ```
 
-Open http://localhost:3000; the API health check is http://localhost:8000/api/health. The script creates `.env` from `.env.example` only if it is missing. Other actions:
+Open `http://localhost:3000`; the API health check is `http://localhost:8000/api/health`. The provider keys are optional; with none configured, the API uses mock mode. To use a real provider, set `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` in the shell before `docker compose up`, or define it in a root `.env` file. Do not commit `.env`.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\docker.ps1 -Action status
-powershell -ExecutionPolicy Bypass -File .\docker.ps1 -Action logs
-powershell -ExecutionPolicy Bypass -File .\docker.ps1 -Action stop
-```
+The first build installs the application dependencies; first API startup also downloads local embedding models and may take several minutes. Ports 3000 and 8000 must be available. `docker compose down` preserves the volumes containing the database, uploads, vector index, logs and model cache. Docker data is separate from the local `data/` folder. No seed snapshot is included, so upload documents after startup. Do not add `-v` to `docker compose down` unless you intend to delete the persisted volumes.
 
-Run the first command again to rebuild after code changes. Stopping preserves the Docker volumes (database, uploads, vector index, logs, downloaded models); do not remove them if you need the data. Docker data is separate from the local `data/` folder and is not imported automatically. Ports 3000 and 8000 must be free.
+The Windows-only `docker.ps1` helper is optional; it creates `.env` from `.env.example` when missing and accepts `start`, `stop`, `status` and `logs` actions. The Compose commands above are the cross-platform path.
 
 ## 4. Security notes
 

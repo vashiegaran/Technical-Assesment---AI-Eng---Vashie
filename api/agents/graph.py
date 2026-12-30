@@ -98,7 +98,7 @@ def build_graph():
     graph.add_edge("research", "merge")
     graph.add_edge("merge", "skeptic")
     graph.add_edge("skeptic", "reviewer")
-    graph.add_edge("reviewer", "writer")
+    graph.add_conditional_edges("reviewer", _route_after_review, ["research", "writer"])
     graph.add_edge("writer", "verify")
     graph.add_edge("verify", "views")
     graph.add_edge("views", "save")
@@ -116,6 +116,14 @@ def _route_after_intent(state):
 
 def _route_after_simple(state):
     return "planner" if state.get("escalated") else "simple_summarize"
+
+
+def _route_after_review(state):
+    tasks = state.get("review_followup_tasks", [])
+    if not tasks:
+        return "writer"
+    round_number = state.get("review_round", 1)
+    return [Send("research", {"task": task, "round": round_number}) for task in tasks]
 
 
 def _fanout_research(state):

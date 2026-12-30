@@ -183,7 +183,7 @@ const chat = {
   id: 'chat',
   label: 'Chatbot',
   title: 'From a question to a cited, verified answer',
-  summary: 'A question is classified, then takes one of three routes. Simple questions get a short retrieval path. Complex ones are planned, researched in parallel, challenged, written with citations and checked. Every request shares one budget.',
+  summary: 'A question is classified, then takes one of three routes. Research agents adapt their next tool to the evidence. The Reviewer can delegate up to two focused follow-ups to Research, then review once more. The Reviewer coordinates; Research executes the searches. Every request shares one budget.',
   width: 1110,
   height: 540,
   hint: 'Select any box to see what happens in that step. Letters mark the three routes (A canned reply, B simple, C complex); plain numbers are steps every route shares.',
@@ -239,9 +239,9 @@ const chat = {
       limits: ['At most 4 tasks', 'Every separate sub-question should get its own lookup task'],
     },
     {
-      id: 'research', col: 3, row: 3, kind: 'llm', label: ['Research x3', 'in parallel'], badge: 'C2',
+      id: 'research', col: 3, row: 3, kind: 'llm', diagramTag: 'AGENTIC', label: ['Research x3', 'in parallel'], badge: 'C2',
       title: 'Research: graph, document and timeline agents', who: 'LLM (fast) plus retrieval tools', file: 'api/agents/nodes/research.py',
-      what: 'Each task runs on its own branch at the same time, on one shared engine. A branch loops: check the stop rules, ask the fast model for the next tool call, validate and run it, then re-check the checklist. The graph agent prefers entities, paths and communities; the document agent prefers article text; the timeline agent prefers dated events. All can use all five tools. When the model says finish while a required item is unmet, code runs a rule-based follow-up search. Claims are built from the evidence actually retrieved: relationship claims from paths, event claims from events, and text claims from one more model call, each with citations.',
+      what: 'This is the main agentic part of the workflow. Each task runs on its own parallel branch using one shared engine. On each bounded step, the agent observes the task, checklist and evidence so far; the fast model chooses the next tool or finish; code validates and runs the action; then the agent observes the result and chooses again. This adaptive decide-act-observe loop is what makes the Research stage agentic, rather than merely calling an LLM. The graph, document and timeline profiles prefer different tools, but all can use all five. Code enforces stop rules and required follow-up searches. Research turns retrieved chunk evidence into claims: relationship claims from paths, event claims from events, and text claims from a model call. Each claim keeps keys to its supporting source chunks. The later article summary is separate; it is not substituted for claim evidence.',
       inputs: ['One task with its checklist'],
       outputs: ['A finding: claims, checklist, gaps, decisions, retrieved sources'],
       limits: ['3 decision steps and 5 tool actions per branch', 'Stops when the checklist is met, on repeated empty results, or when time or budget runs short', 'A failed branch returns a gap and the others carry on'],
@@ -263,19 +263,19 @@ const chat = {
       limits: ['Skipped when time or budget is short'],
     },
     {
-      id: 'reviewer', col: 6, row: 3, kind: 'llm', label: ['Reviewer', 'flag weak claims'], badge: 'C5',
-      title: 'Flag unsupported and over-claimed statements', who: 'LLM (fast) then code', file: 'api/agents/nodes/reviewer.py',
-      what: 'One fast-model call flags claims to hedge (for example causation shown only as co-occurrence) or to drop as unsupported, and writes notes for the Writer. It never searches. A guard restores claims when more than half are flagged unsupported but their own source text matches their wording; it was added after a run in which every claim was rejected.',
-      inputs: ['Claims, challenges, unmet checklist items'],
-      outputs: ['Flags (ok, hedge, unsupported)', 'Review notes'],
-      limits: ['The flow always continues to the Writer'],
+      id: 'reviewer', col: 6, row: 3, kind: 'llm', diagramTag: 'REVIEW LOOP', label: ['Reviewer', 'review + delegate'], badge: 'C5',
+      title: 'Review evidence and delegate focused follow-ups', who: 'LLM coordinator plus code', file: 'api/agents/nodes/reviewer.py',
+      what: 'The Reviewer receives each claim with its source-chunk excerpts, challenges and checklist results. It can flag a claim to hedge or mark unsupported, note conflicts or missing coverage, and request up to two targeted follow-up searches tied to existing task IDs. Code keeps each follow-up within that task\'s agent, entities, dates and checklist, then delegates execution to the existing Research engine; the Reviewer does not call retrieval tools itself. New findings are merged and reviewed once more. If the gap or conflict remains, it stays visible in the final notes rather than being guessed away. A guard restores claims when more than half are flagged unsupported but their cited source text matches their wording; it was added after a run in which every claim was rejected.',
+      inputs: ['Claim text and its cited chunk excerpts', 'Challenges and unmet checklist items'],
+      outputs: ['Flags (ok, hedge, unsupported)', 'Review notes', 'Up to 2 delegated follow-up tasks'],
+      limits: ['One follow-up round maximum', 'Follow-ups use the existing task scope and research limits', 'Unresolved conflicts and gaps are reported'],
     },
     {
       id: 'writer', col: 7, row: 3, kind: 'llm', label: ['Writer', 'cited answer'], badge: '3',
       title: 'Write the answer', who: 'LLM (strong)', file: 'api/agents/nodes/writer.py',
-      what: 'Drops unsupported claims, numbers up to 20 source articles, and streams the answer token by token. Every factual sentence, bullet or table row must carry citations like [1][2]; hedged claims are worded cautiously; gaps are stated; the requested format (table, bullets, timeline) is used. Code removes citation numbers that do not exist. If the model fails or time runs out, a template answer is built from the claims.',
-      inputs: ['Surviving claims', 'Challenges and review notes', 'Numbered sources'],
-      outputs: ['The answer text and a short summary'],
+      what: 'Drops unsupported claims, maps each remaining claim\'s source keys to numbered article entries, then streams the answer token by token. Every factual sentence, bullet or table row should carry citation markers like [1][2]. Each number points to a Sources entry below the answer: the article title, publisher, date and a supporting chunk excerpt; the title links to the original article when a URL is available. The Reviewer saw source excerpts before this writing step, not just links or the article summary. Code removes citation numbers that do not exist. If the model fails or time runs out, a template answer is built from the claims.',
+      inputs: ['Surviving claims with source keys', 'Challenges and review notes', 'Numbered article sources with chunk excerpts'],
+      outputs: ['The answer text with [n] markers', 'A matching Sources list below the answer'],
       limits: ['At most 20 source articles', 'The payload is trimmed to about 6,000 tokens'],
     },
     {
@@ -316,6 +316,7 @@ const chat = {
     { from: 'merge', to: 'skeptic' },
     { from: 'skeptic', to: 'reviewer' },
     { from: 'reviewer', to: 'writer' },
+    { from: 'reviewer', to: 'research', mode: 'review-loop', dashed: true, label: 'up to 2 targeted follow-ups' },
     { from: 'writer', to: 'verify' },
     { from: 'verify', to: 'views' },
     { from: 'views', to: 'save' },
@@ -331,6 +332,14 @@ const chat = {
     ['Models', 'A fast and a strong role, set in Settings'],
   ],
   sections: [
+    {
+      title: 'Where is the agentic behavior?',
+      items: [
+        ['Research agents: tool-using agentic loops', 'Each bounded branch chooses a tool based on the task and evidence so far, observes the result, updates its checklist, and decides whether to search again or finish. The graph, document and timeline profiles share this loop and differ mainly in preferred tools.'],
+        ['Reviewer: agentic coordinator, not a searcher', 'It judges the combined claims and sources, then may delegate up to two focused follow-ups to an existing Research task. Research executes the searches; the Reviewer receives the merged evidence and reviews once more. This delegation-and-review cycle is capped at one round.'],
+        ['Other LLM calls are not automatically agents', 'Intent, Planner, simple summarisation and Writer use models too. A model call alone is not an agentic loop: agentic behavior means decisions adapt to observations and can trigger bounded actions.'],
+      ],
+    },
     {
       title: 'The five retrieval tools',
       items: [

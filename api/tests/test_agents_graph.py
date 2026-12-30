@@ -15,6 +15,7 @@ from api.agents.types import (
     Plan,
     PlannedTask,
     ReviewJudgement,
+    ReviewFollowup,
     SkepticPlan,
     SkepticQuery,
     SkepticVerdict,
@@ -35,6 +36,7 @@ class ScriptedComplexClient:
 
     def __init__(self):
         self.calls = []
+        self.review_count = 0
 
     def json(self, *, role, system, user, schema, node):
         self.calls.append(node)
@@ -83,9 +85,15 @@ class ScriptedComplexClient:
                                        "note": "No counterevidence found in the searches run."})
             return SkepticVerdicts.model_validate({"challenges": challenges})
         if node == "agent_reviewer":
+            self.review_count += 1
+            followups = ([ReviewFollowup(task_id="t3",
+                                         question="Find a separate archive source that tests the causal claim.",
+                                         reason="The causal evidence may be incomplete.")]
+                         if self.review_count == 1 else [])
             return ReviewJudgement(claim_flags=[ClaimFlag(claim_id=item["id"], flag="ok")
                                                 for item in payload.get("claims", [])],
-                                   review_notes=["Distinguish reported association from causation."])
+                                   review_notes=["Distinguish reported association from causation."],
+                                   followups=followups)
         raise AssertionError(f"Unexpected LLM node: {node}")
 
     def stream(self, *, role, system, user, node):
@@ -161,6 +169,8 @@ class GraphWiringTests(unittest.TestCase):
         }, {"configurable": {"request_context": self.context}})
         self.assertEqual({finding.agent for finding in result["findings"]}, {"graph", "timeline", "document"})
         self.assertEqual(sum(task.id.startswith("t") for task in result["plan"]), 3)
+        self.assertEqual(client.review_count, 2)
+        self.assertTrue(any(finding.round == 1 and finding.task_id == "t3" for finding in result["findings"]))
         self.assertIn("agent_skeptic_plan", client.calls)
         self.assertIn("agent_reviewer", client.calls)
         self.assertIn("agent_writer", client.calls)

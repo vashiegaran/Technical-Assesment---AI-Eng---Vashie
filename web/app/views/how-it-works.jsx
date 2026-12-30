@@ -8,6 +8,11 @@ import styles from './how-it-works.module.css';
 const tags = { io: 'I/O', code: 'CODE', llm: 'LLM', tool: 'TOOLS', store: 'STORE', error: 'FAILURE' };
 
 function routePoints(a, b, mode, edge) {
+  if (mode === 'review-loop') {
+    const viaX = b.x - 25;
+    const viaY = a.y - 135;
+    return [[a.cx, a.y], [a.cx, viaY], [viaX, viaY], [viaX, b.cy], [b.x, b.cy]];
+  }
   if (mode === 'parallel') {
     const midX = (a.right + b.x) / 2;
     return [[a.right, a.cy], [midX, a.cy], [midX, b.cy], [b.x, b.cy]];
@@ -68,7 +73,7 @@ function FlowDiagram({ flow, selectedId, onSelect }) {
         aria-label={`${node.badge ? `Step ${node.badge}: ` : ''}${node.label.join(' ')}`} onClick={() => onSelect(node.id)}
         onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect(node.id); } }}>
         <rect x={box.x} y={box.y} width={box.w} height={box.h} rx="8" />
-        <text className={styles.tag} x={box.x + 9} y={box.y + 14}>{tags[node.kind]}</text>
+        <text className={styles.tag} x={box.x + 9} y={box.y + 14}>{node.diagramTag || tags[node.kind]}</text>
         <text className={styles.nodeTitle} x={box.x + 9} y={box.y + (two ? 32 : 39)}>{node.label[0]}</text>
         {two && <text className={styles.nodeSub} x={box.x + 9} y={box.y + 47}>{node.label[1]}</text>}
         {node.badge && <><circle className={styles.badge} cx={box.right - 14} cy={box.y + 14} r="10" /><text className={styles.badgeText} x={box.right - 14} y={box.y + 17.5} textAnchor="middle">{node.badge}</text></>}

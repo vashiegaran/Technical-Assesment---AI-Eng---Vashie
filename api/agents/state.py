@@ -40,6 +40,8 @@ class AgentState(TypedDict, total=False):
     claims: list[Claim]
     challenges: list[Challenge]
     review: Review | None
+    review_round: int
+    review_followup_tasks: list[Task]
     sources: list[Source]
     answer: str
     answer_summary: str
