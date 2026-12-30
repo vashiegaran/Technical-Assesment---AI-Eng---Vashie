@@ -21,7 +21,19 @@ The first build and launch downloads packages and local embedding models and may
 
 No API key is needed: without one, the app uses mock text generation while retrieval and graph processing run locally. To enable a real provider, create a root `.env` file with `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` before starting Compose. Provider calls can incur charges and send document and question text to that provider. Do not commit `.env`.
 
-The repository does not include the final 20–30 document seed set yet. Upload the assessment documents in **Documents** after startup.
+The assessment dataset should be committed separately under `dataset/`:
+
+```text
+dataset/
+	article-01.html
+	article-02.html
+	report-03.docx
+	...
+```
+
+The assessment does not require a pre-built seed snapshot. After startup, open **Documents**, select the files from `dataset/`, and upload them. Wait until every document shows `completed` before asking questions. The upload control accepts PDF, TXT, HTML, DOCX and XLSX files up to **10 MiB per file**.
+
+A dataset of about **200 MB total is acceptable**, but keep each file below 10 MiB for this application. GitHub also rejects normal Git files larger than 100 MB, so split oversized documents or use Git LFS. The dataset is separate from `data/`, which contains local runtime files and should not be committed.
 
 ## Assessment Overview
 
@@ -31,7 +43,7 @@ The repository does not include the final 20–30 document seed set yet. Upload 
 4. **RAG design:** Dense and BM25 search are combined with graph and path retrieval, reranking and citation evidence. See [docs/design/04_RETRIEVAL.md](docs/design/04_RETRIEVAL.md).
 5. **Agent workflow:** Intent routing and planning lead to parallel graph/document/timeline research. The Reviewer checks merged evidence and can delegate up to two focused follow-ups to the existing research agents in one bounded round; it then reviews the returned evidence before answer writing and citation verification. The step-by-step diagram is in the dashboard's **How it works** view.
 6. **API:** FastAPI routes are listed at [http://localhost:8000/docs](http://localhost:8000/docs) when running.
-7. **Setup:** The Docker Compose quickstart above runs on Windows, macOS and Linux.
+7. **Setup:** The Docker Compose quickstart above runs on Windows, macOS and Linux. After starting, upload the committed `dataset/` files through **Documents**.
 8. **Sample query:** "Did Google's or AWS's investment lead to more data-centre projects being approved by MIDA?" A sample run answered that the archive reports the investments and approvals but does not establish a causal link. Generated answers can be incomplete; check their citations.
 9. **Challenges, learnings and design choices:**
 

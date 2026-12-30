@@ -158,7 +158,7 @@ export default function Dashboard() {
     { label: 'Failed', value: health?.queue?.failed, icon: CircleAlert, target: 'documents' },
   ];
   const period = hour == null ? 'night' : hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : hour < 21 ? 'evening' : 'night';
-  const greeting = hour == null ? 'Welcome' : period === 'morning' ? 'Good morning' : period === 'afternoon' ? 'Good afternoon' : period === 'evening' ? 'Good evening' : 'Good night';
+  const greeting = hour == null ? 'Welcome, Atlas' : period === 'morning' ? 'Good morning, Atlas' : period === 'afternoon' ? 'Good afternoon, Atlas' : period === 'evening' ? 'Good evening, Atlas' : 'Good night, Atlas';
   const selectItem = (item) => view === 'graph' ? setGraphSelection(item) : navigate(view === 'overview' ? 'documents' : view, { detail: item.id });
   const closeDetails = () => view === 'graph' ? setGraphSelection(null) : navigate(view, { search, page });
 
