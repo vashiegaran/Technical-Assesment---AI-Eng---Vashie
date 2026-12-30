@@ -7,7 +7,7 @@ from api.agents.context import RequestContext
 from api.agents.evidence import EvidenceStore
 from api.agents.limits import MAX_ANSWER_SOURCES, SUMMARY_MARKER
 from api.agents.nodes.writer import build_writer_payload, number_sources, writer_node
-from api.agents.types import Challenge, Claim
+from api.agents.types import Challenge, Claim, Review
 from api.llm.usage import UsageLedger
 from api.tests.agent_fixtures import FakeLLM, FakeModels
 from api.tools.common import ToolContext
@@ -54,6 +54,14 @@ class WriterTests(unittest.TestCase):
         self.assertEqual([source.key for source in sources], ["claim", "counter"])
         self.assertEqual(citations["challenge:k1"], [2])
 
+    def test_citations_outside_the_numbered_sources_are_removed(self):
+        self.add_source("c1", "a1")
+        claim = self.claim("k1", ["c1"], text="Nvidia makes GPUs.")
+        self.client.stream_scripts["agent_writer"] = [["Nvidia makes GPUs [1][16]. Also true [17].\n<<<SUMMARY>>>Short summary that is long enough."]]
+        result = writer_node({"standalone_question": "q", "claims": [claim], "challenges": [], "gaps": [],
+                              "findings": []}, self.config)
+        self.assertEqual(result["answer"], "Nvidia makes GPUs [1]. Also true .")
+
     def test_sources_from_same_article_share_one_citation_number(self):
         self.add_source("article-part-1", "article-1", "First excerpt")
         self.add_source("article-part-2", "article-1", "Second excerpt")
@@ -69,6 +77,18 @@ class WriterTests(unittest.TestCase):
         payload = build_writer_payload({"standalone_question": "q", "claims": retained, "gaps": [],
                                         "unlinked_entities": ["AMD", "Infineon"]}, sources, citations, retained)
         self.assertEqual(payload["unlinked_entities"], ["AMD", "Infineon"])
+
+    def test_writer_payload_includes_reviewer_notes_and_checklist_gaps(self):
+        self.add_source("c1", "a1")
+        claim = self.claim("k1", ["c1"])
+        sources, citations, retained = number_sources({"claims": [claim], "challenges": []}, self.evidence)
+        review = Review(ready=True, claim_flags={"k1": "hedge"},
+                unmet=["stated objective missing"], notes=["Do not imply a causal link."])
+        payload = build_writer_payload({"standalone_question": "q", "claims": retained, "gaps": [],
+                                        "review": review}, sources, citations, retained)
+        self.assertEqual(payload["review"], {"claim_flags": {"k1": "hedge"},
+                                             "unmet_checklist_items": ["stated objective missing"],
+                                             "notes": ["Do not imply a causal link."]})
 
     def test_writer_hides_internal_coverage_and_tool_errors(self):
         self.add_source("c1", "a1")

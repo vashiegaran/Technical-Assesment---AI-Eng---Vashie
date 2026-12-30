@@ -13,6 +13,9 @@ from api.agents.types import Plan, PlannedTask, Task
 from api.tools.entities import link_entities
 
 
+_GRAPH_KINDS = {"entity_profile", "relation", "multi_hop", "global"}
+
+
 def planner_node(state: dict, config: dict) -> dict:
     context = request_context_from_config(config)
     names = state.get("entities", [])
@@ -48,6 +51,9 @@ def planner_node(state: dict, config: dict) -> dict:
     if state.get("temporal") and not any(item.kind == "temporal" for item in planned):
         planned.append(PlannedTask(question=f"Build a chronological timeline of: {original_question}",
                                    kind="temporal", entities=names))
+    if state.get("causal") and not any(item.kind == "causal" for item in planned):
+        planned.append(PlannedTask(question=f"Does the archive show a causal effect or only parallel reporting? {original_question}",
+                                   kind="causal", entities=names))
     priority = {"temporal": 0, "comparison": 1, "causal": 2}
     planned.sort(key=lambda item: priority.get(item.kind, 3))
     canonical_names = {name.casefold(): name for name in names}
@@ -58,14 +64,15 @@ def planner_node(state: dict, config: dict) -> dict:
             break
         filtered_entities = [canonical_names[name.casefold()] for name in candidate.entities
                              if name.casefold() in canonical_names]
-        if not filtered_entities:
+        if not filtered_entities and candidate.kind != "lookup":
             filtered_entities = list(names)
         kind = candidate.kind
         if kind in {"relation", "multi_hop"} and len(filtered_entities) < 2:
             kind = "entity_profile"
         if kind == "causal" and not filtered_entities:
             filtered_entities = list(names)
-        key = (kind, tuple(sorted(name.casefold() for name in filtered_entities)))
+        key = (kind, tuple(sorted(name.casefold() for name in filtered_entities)),
+               candidate.question.casefold() if kind == "lookup" else "")
         if key in seen:
             continue
         seen.add(key)
@@ -73,8 +80,7 @@ def planner_node(state: dict, config: dict) -> dict:
         inherited_from = state.get("date_from")
         inherited_to = state.get("date_to")
         task_start, task_end = _task_dates(candidate, inherited_from, inherited_to)
-        agent = ("timeline" if kind == "temporal" else "document" if kind == "causal"
-             else "hybrid" if kind == "comparison" else "graph")
+        agent = _agent_for(kind)
         task_id = f"t{len(tasks) + 1}"
         tasks.append(Task(
             id=task_id, question=candidate.question, kind=kind, agent=agent, entities=filtered_entities,
@@ -89,13 +95,17 @@ def planner_node(state: dict, config: dict) -> dict:
             if kind in {"relation", "multi_hop"} and len(names) < 2:
                 kind = "entity_profile"
             task_id = f"t{len(tasks) + 1}"
-            agent = ("timeline" if kind == "temporal" else "document" if kind == "causal"
-                     else "hybrid" if kind == "comparison" else "graph")
+            agent = _agent_for(kind)
             tasks.append(Task(id=task_id, question=candidate.question, kind=kind, agent=agent,
                               entities=list(names), date_from=state.get("date_from"), date_to=state.get("date_to"),
                               checklist=build_checklist(task_id, kind, list(names))))
     emit(context, "plan", {"tasks": [task.model_dump() for task in tasks], "reused": False})
     return {"plan": tasks, "gap_round": state.get("gap_round", 0)}
+
+
+def _agent_for(kind: str) -> str:
+    # comparison stays a task kind (checklist, per-entity queries); the Document agent runs it.
+    return "timeline" if kind == "temporal" else "graph" if kind in _GRAPH_KINDS else "document"
 
 
 def fan_out(state: dict):

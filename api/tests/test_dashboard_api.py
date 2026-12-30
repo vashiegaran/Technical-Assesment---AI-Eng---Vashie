@@ -150,9 +150,35 @@ class DashboardApiTests(unittest.TestCase):
         self.assertTrue(capabilities["upload"])
         self.assertTrue(capabilities["query"])
         self.assertTrue(capabilities["history"])
+        self.assertTrue(capabilities["settings"])
         for query in ("?status=unknown", "?limit=0", "?offset=-1"):
             with self.subTest(query=query):
                 self.assertEqual(self.client.get(f"/api/documents{query}").status_code, 422)
+
+    def test_settings_read_and_update(self) -> None:
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "", "ANTHROPIC_API_KEY": "key", "GEMINI_API_KEY": ""}):
+            result = self.client.get("/api/settings").json()
+            self.assertEqual(result["available_providers"], {"mock": True, "openai": False, "anthropic": True, "gemini": False})
+            self.assertEqual(set(result["values"]), {"llm_provider", "llm_model", "llm_model_fast", "top_k", "graph_hops", "use_wikidata", "use_reranker"})
+            saved = self.client.put("/api/settings", json={"top_k": 12, "use_reranker": False, "graph_hops": "3"})
+            self.assertEqual(saved.status_code, 200)
+            self.assertEqual((saved.json()["values"]["top_k"], saved.json()["values"]["use_reranker"], saved.json()["values"]["graph_hops"]),
+                             ("12", "false", "3"))
+            switched = self.client.put("/api/settings", json={"llm_provider": "anthropic"}).json()["values"]
+            self.assertEqual((switched["llm_provider"], switched["llm_model"], switched["llm_model_fast"]),
+                             ("anthropic", "claude-sonnet-4-5", "claude-haiku-4-5"))
+            self.assertEqual(self.client.get("/api/health").json()["provider"], "anthropic")
+
+    def test_settings_reject_invalid_updates(self) -> None:
+        with patch.dict("os.environ", {"OPENAI_API_KEY": ""}):
+            before = self.client.get("/api/settings").json()["values"]
+            for payload in ({}, [], {"unknown": "x"}, {"top_k": 0}, {"top_k": True}, {"graph_hops": 9}, {"use_wikidata": "maybe"},
+                            {"llm_model": " "}, {"llm_provider": "openai"}, {"llm_provider": "nope"}):
+                with self.subTest(payload=payload):
+                    self.assertEqual(self.client.put("/api/settings", json=payload).status_code, 422)
+            self.assertEqual(self.client.get("/api/settings").json()["values"], before)
+            blocked = self.client.put("/api/settings", json={"top_k": 5}, headers={"Origin": "https://example.com"})
+            self.assertEqual(blocked.status_code, 403)
 
     def test_worker_lifecycle_and_degraded_health(self) -> None:
         class FakeWorker:

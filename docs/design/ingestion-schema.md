@@ -2,8 +2,8 @@
 
 ## Current Scope
 
-The executable schema is [api/schema.sql](../api/schema.sql), following
-[graphrag/02_DATA_MODEL.md](../graphrag/02_DATA_MODEL.md). It defines all 13
+The executable schema is [api/schema.sql](../../api/schema.sql), following
+[02_DATA_MODEL.md](02_DATA_MODEL.md). It defines all 13
 documented tables, including the Tier 2 event and cache structures. This replaces
 the earlier versioned ingestion design. There are no version, job, or embedding
 tracking tables and no database triggers.
@@ -110,7 +110,7 @@ Only Wikidata relationships may omit a chunk reference.
 
 ## Validation
 
-The schema suite lives in [api/tests/test_schema.py](../api/tests/test_schema.py).
+The schema suite lives in [api/tests/test_schema.py](../../api/tests/test_schema.py).
 It verifies the entire database model, not just ingestion tables. Test classes
 group structure/persistence, articles, chunks, graph evidence, events, conversations,
 and settings/cache; setup helpers stay local to this suite.

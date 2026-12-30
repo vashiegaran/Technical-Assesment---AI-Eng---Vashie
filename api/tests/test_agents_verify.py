@@ -44,6 +44,14 @@ class VerifyNodeTests(unittest.TestCase):
         self.assertTrue(any(item.startswith("uncited:") for item in result.unsupported_claims))
         self.assertEqual(self.client.calls, [])
 
+    def test_cited_entity_missing_from_source_is_reported(self):
+        source = Source(key="c1", type="archive", chunk_id="c1", article_id="a1", title="Microsoft investment",
+                        text="Microsoft announced a RM10.5 billion cloud and AI investment.", n=1)
+        state = {"answer": "Microsoft named MIDA as the agency [1].", "sources": [source],
+                 "entities": ["Microsoft", "MIDA"], "claims": []}
+        result = verify_node(state, self.config)["verification"]
+        self.assertTrue(any("does not mention MIDA" in item for item in result.unsupported_claims))
+
     def test_no_claims_has_faithfulness_one(self):
         result = verify_node({"answer": "No data available.", "sources": [], "entities": [], "claims": []},
                              self.config)["verification"]

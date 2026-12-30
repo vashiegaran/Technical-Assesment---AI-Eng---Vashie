@@ -31,9 +31,18 @@ class SkepticTests(unittest.TestCase):
             EvidenceStore(), MockClient(), UsageLedger())
         self.config = {"configurable": {"request_context": self.context}}
 
+    def test_skips_in_the_gap_retry_round(self):
+        claim = Claim(id="k1", text="Nvidia GPU claim", claim_type="causal", task_id="t1", found_by="document",
+                      source_keys=["c41"])
+        self.context.client = FakeLLM()
+        result = skeptic_node({"needs_skeptic": True, "skeptic_targets": ["k1"], "claims": [claim],
+                               "plan": [], "challenges": [], "gap_round": 1}, self.config)
+        self.assertEqual(result, {})
+        self.assertEqual(self.context.client.calls, [])
+
     def test_skips_when_not_needed(self):
         result = skeptic_node({"needs_skeptic": False, "claims": [], "skeptic_targets": []}, self.config)
-        self.assertEqual(result["challenges"], [])
+        self.assertEqual(result, {})
 
     def test_searches_for_new_counterevidence_and_returns_cited_challenge(self):
         claim = Claim(id="k1", text="Nvidia paused a Johor deployment after export controls.", claim_type="causal",

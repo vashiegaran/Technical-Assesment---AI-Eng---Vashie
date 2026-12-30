@@ -3,7 +3,8 @@
 > **Status:** This document contains both implemented and planned behavior. The
 > chat routes, retrieval, answer citations, and conversation endpoints are
 > implemented according to [`10_MULTI_AGENT_SPEC.md`](10_MULTI_AGENT_SPEC.md).
-> Settings management and the document replace endpoint remain unimplemented;
+> Settings (`GET`/`PUT /api/settings`) are implemented. The document replace endpoint remains
+> unimplemented, and `/mcp` and `/api/metrics` were dropped (not in the assessment brief);
 > the planned rows below must not be treated as available unless marked implemented.
 
 ## 1. API conventions
@@ -117,48 +118,16 @@ Never includes `reasoning`, full chunk text (snippets only) or API keys.
 {articles, chunks, entities, relationships, communities}, queue: {pending, processing, failed},
 community_algorithm, index_meta_ok}`.
 
-### 2.7 Required: MCP endpoint (same process)
-> **[Tier 1 — required]** Build alongside the retrieval/API layer in the combined Tier 1 + Tier 2 scope.
+### 2.7 MCP endpoint (dropped)
+An in-process `/mcp` endpoint was originally planned to expose the retrieval tools to external MCP
+clients. The assessment brief does not mention MCP, so it was dropped. The agents call the
+retrieval functions directly.
 
-Mount an MCP server at `/mcp` inside FastAPI using the official Python `mcp` SDK's FastMCP
-and Streamable HTTP transport. Expose read-only tools wrapping the **same** functions as the agent:
-`graph_search`, `path_search`, `hybrid_search`, `community_search`, `wikipedia_lookup`,
-and `timeline_search`. Each returns the bounded `ToolResult` (`04` §15).
-
-- The LangGraph agent continues to call the functions directly; it does not make HTTP requests
-  to its own MCP endpoint. MCP lets external clients use those same retrieval capabilities.
-- Reuse the existing SQLite access layer, graph cache, models, and shared Qdrant client/lock.
-  Never create a separate process or open a second Qdrant client for MCP.
-- Manage the MCP transport lifespan within FastAPI startup/shutdown. Verify clients can connect
-  at the documented `/mcp` URL without an accidental nested mount path.
-- Apply the same validated arguments, result caps, source labels, and secret/reasoning exclusions
-  as direct tool calls. No upload, delete, settings mutation, arbitrary SQL, or arbitrary URL tools.
-  Wikipedia lookup may populate its documented cache; read-only refers to exposed capabilities.
-- Keep the no-auth assessment endpoint local/private; preserve SDK host/origin protections.
-  Public unauthenticated exposure is not part of this scope.
-- Tests cover MCP initialization, tool discovery, a successful tool call with fixture evidence,
-  invalid arguments, bounded results, and parity with the direct function. External HTTP is mocked.
-- Document client connection details and tool schemas separately from REST OpenAPI (`/docs`).
-
-### 2.8 Metrics **[Tier 2]**
-`GET /api/metrics?since=<ISO date>` → aggregates computed from assistant `messages.metadata`
-(no new table):
-```json
-{
-  "answers": 42,
-  "by_route": {"chitchat": 3, "simple": 27, "complex": 12},
-  "escalation_rate": 0.07,
-  "latency_ms": {"simple": {"avg": 5200, "p95": 7900}, "complex": {"avg": 18400, "p95": 27100}},
-  "cost_usd": {"total": 0.86, "avg_simple": 0.009, "avg_complex": 0.047},
-  "tokens": {"in": 812000, "out": 96000},
-  "llm_calls": {"total": 410, "avg_per_answer": 9.8},
-  "faithfulness": {"avg": 0.91, "below_0_8": 3},
-  "errors": {"timeout_partial": 1, "cancelled": 0, "other": 0},
-  "slowest_nodes": [{"node": "research", "avg_ms": 8100}, {"node": "report", "avg_ms": 5200}]
-}
-```
-Retry/failure counts per model come from `data/logs/llm_calls.jsonl` (`05` §17.1) and are included
-as `llm_errors: {retried, failed, validation_repaired}` when the log exists.
+### 2.8 Metrics (dropped)
+`GET /api/metrics` and the Settings metrics panel were planned as aggregate latency, cost and
+faithfulness views. They were dropped as outside the brief. What exists instead: per-call logging in
+`data/logs/llm_calls.jsonl`, per-answer `metadata.verification` and `metadata.metrics`, and the
+answer evaluation endpoints `POST /api/messages/{id}/evaluation` and `GET /api/evaluations`.
 
 ## 3. Frontend (Next.js App Router + TypeScript + Tailwind)
 
@@ -234,8 +203,6 @@ web/
   fast model, top_k, graph_hops, use_wikidata, use_reranker toggles. Save → PUT with success/error
   toast.
 - Read-only info from `/api/health`: models loaded, counts, queue, community algorithm.
-- **[Tier 2] Metrics panel** from `/api/metrics`: answers by route, avg/p95 latency, avg cost per
-  route, avg faithfulness, escalation rate, slowest nodes, LLM error counts.
 
 ### 3.7 Frontend rules
 - Never use `dangerouslySetInnerHTML`. The markdown renderer must have raw HTML disabled.

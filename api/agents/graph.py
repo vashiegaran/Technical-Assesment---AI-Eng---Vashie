@@ -11,7 +11,7 @@ from api.agents.nodes.merge import merge_node
 from api.agents.nodes.persist import save_node
 from api.agents.nodes.planner import fan_out, planner_node
 from api.agents.nodes.research import research_node
-from api.agents.nodes.reviewer import reviewer_node, route_after_review
+from api.agents.nodes.reviewer import reviewer_node
 from api.agents.nodes.simple import simple_retrieve_node, simple_summarize_node
 from api.agents.nodes.skeptic import skeptic_node
 from api.agents.nodes.verify import verify_node
@@ -98,7 +98,7 @@ def build_graph():
     graph.add_edge("research", "merge")
     graph.add_edge("merge", "skeptic")
     graph.add_edge("skeptic", "reviewer")
-    graph.add_conditional_edges("reviewer", route_after_review, ["research", "writer"])
+    graph.add_edge("reviewer", "writer")
     graph.add_edge("writer", "verify")
     graph.add_edge("verify", "views")
     graph.add_edge("views", "save")

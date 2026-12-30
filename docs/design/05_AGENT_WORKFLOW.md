@@ -954,8 +954,8 @@ and per tool call, written by the wrapper / tool runner:
 - `request_id` (uuid per query) is also stored in `messages.metadata.request_id` so an answer can be
   traced back to its calls.
 
-**B. Aggregates** — `GET /api/metrics` (`06` §2.8) computes from `messages.metadata` (no new
-table).
+**B. Aggregates** — dropped. `GET /api/metrics` (`06` §2.8) was not built; per-answer metrics stay in
+`messages.metadata` and the answer evaluation endpoints expose scores.
 
 **[Tier 3 — do not build]:** LangSmith / Langfuse trace trees (env-flag integration), OpenTelemetry
 export, dashboards. Production choice: self-hosted Langfuse (keeps prompts in-house) or LangSmith.

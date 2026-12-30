@@ -85,6 +85,9 @@ def build_writer_payload(state: dict, sources: list[Source], citations: dict[str
                     "strength": claim.strength} for claim in claims],
         "challenges": [{"claim_id": challenge.claim_id, "verdict": challenge.verdict, "note": challenge.note,
                         "cites": citations.get(f"challenge:{challenge.claim_id}", [])} for challenge in challenges],
+        "review": {"claim_flags": state.get("review").claim_flags,
+               "unmet_checklist_items": state.get("review").unmet,
+               "notes": state.get("review").notes} if state.get("review") else None,
         "timeline_lines": _timeline_lines(state.get("findings", []), citations),
         "gaps": _user_gaps(state.get("gaps", [])),
         "sources": [{"n": source.n, "title": source.title, "publisher": source.publisher,
@@ -131,13 +134,21 @@ def writer_node(state: dict, config: dict) -> dict:
             role="strong", system=build_system(WRITER_SYSTEM), user=json.dumps(payload, ensure_ascii=False),
             node="agent_writer",
         ), context)
-        return {**_split_answer(raw), "answer_mode": "llm", "sources": sources, "claims": claims}
+        return {**_split_answer(_strip_invalid_citations(raw, len(sources))), "answer_mode": "llm",
+                "sources": sources, "claims": claims}
     except Exception:
         raw = mock_writer_text(claims, state.get("challenges", []), citations, state.get("gaps", []),
                                payload["timeline_lines"])
         result = _stream_and_split(raw, context, fallback=True)
         result["error"] = "writer_fallback"
         return {**result, "answer_mode": "fallback", "sources": sources, "claims": claims}
+
+
+def _strip_invalid_citations(raw: str, source_count: int) -> str:
+    def keep(match):
+        return match.group(0) if 1 <= int(match.group(1)) <= source_count else ""
+    answer, marker, summary = raw.partition(SUMMARY_MARKER)
+    return re.sub(r"\[(\d+)\]", keep, answer) + marker + summary
 
 
 def _consume_stream(chunks, context) -> str:

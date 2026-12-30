@@ -4,9 +4,10 @@ Each record gives the decision, the alternatives considered, the reasoning, the 
 one-line interview answer. Use these in the README "Challenges & learnings" section and in
 interviews.
 
-> **Status:** These records include target designs and proposed interview answers,
-> not claims that every feature is implemented. In particular, retrieval, chat,
-> citations, agents, MCP, reranking and community summaries are not available.
+> **Status:** These records include target designs and proposed interview answers.
+> Retrieval, chat, citations, agents, reranking and community summaries are implemented.
+> MCP and `/api/metrics` (ADR-30, ADR-37) were dropped because the assessment brief does not
+> ask for them.
 
 ---
 
@@ -203,11 +204,9 @@ interviews.
 - **Alternatives:** Separate MCP server process exposing archive/Wikipedia tools.
 - **Why:** Qdrant local mode allows one process (a second process can't open the index); in-process
   calls are microseconds vs a transport hop; no extra process for `npm run dev`.
-- **Required Tier 1:** mount an MCP endpoint **inside the same FastAPI process** (`/mcp`, Streamable
-  HTTP) wrapping the same read-only tool functions, so compatible external clients can use them.
-  Build it alongside retrieval/API in the combined Tier 1 + Tier 2 scope; share the existing
-  Qdrant client/lock and graph cache. The internal agent calls functions directly, not over MCP.
-- **Interview:** "Same functions, two faces: direct calls for my agent, MCP for external clients — without a second process fighting over the index."
+- **Outcome:** The agents call the tool functions directly. An in-process `/mcp` endpoint for external
+  clients was considered and dropped: the assessment brief does not mention MCP.
+- **Interview:** "The tools are plain functions the agents call directly, so there is no transport hop and no second process fighting over the local index. I left out an MCP endpoint because the brief didn't ask for one; wrapping the same functions would be the way to add it."
 
 ### ADR-31 Size control: bounded tools, extractive compression in tools, LLM compression only in the agent
 - **Why:** Tools must return evidence, not interpretation. LLM summaries inside tools would merge
@@ -265,8 +264,8 @@ interviews.
 
 ### ADR-37 Lightweight LLM observability (no external tracing service)
 - **Decision:** per-answer metrics in `messages.metadata` (route, node timings, tokens, cost, tools,
-  sources, faithfulness, `request_id`) + a JSONL log of every LLM and tool call + `/api/metrics`
-  aggregates + a Settings panel.
+  sources, faithfulness, `request_id`) + a JSONL log of every LLM and tool call + answer evaluation
+  endpoints. `/api/metrics` aggregates and a Settings panel were dropped (not in the brief).
 - **Alternatives:** LangSmith, Langfuse, OpenTelemetry.
 - **Why:** works offline with no keys or extra containers; enough to answer "which step is slow,
   what does a question cost, how faithful are answers". Prompts are logged only with

@@ -14,6 +14,7 @@ from api.agents.prompts import (
     VERIFIER_SYSTEM,
     build_system,
 )
+from api.agents.profiles import ALL_TOOLS, DOCUMENT, GRAPH, TIMELINE
 
 
 class PromptTests(unittest.TestCase):
@@ -31,7 +32,15 @@ class PromptTests(unittest.TestCase):
         for prompt in values:
             self.assertTrue(prompt.strip())
         self.assertIn("uploaded news archive", build_system(INTENT_SYSTEM))
-        self.assertIn("graph", build_system(RESEARCH_STEP_SYSTEM, agent="graph"))
+        planner_prompt = build_system(PLANNER_SYSTEM)
+        self.assertIn("temporal=true", planner_prompt)
+        self.assertIn("hard requirements", planner_prompt)
+        for profile in (GRAPH, DOCUMENT, TIMELINE):
+            prompt = profile.system_prompt()
+            self.assertIn(profile.name, prompt)
+            for tool in ALL_TOOLS:
+                self.assertIn(tool, prompt)
+            self.assertIn("finish", prompt)
         self.assertIn("2", build_system(SKEPTIC_PLAN_SYSTEM, queries_per_claim=2))
 
 

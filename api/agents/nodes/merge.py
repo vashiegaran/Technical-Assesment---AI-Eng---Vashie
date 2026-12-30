@@ -54,9 +54,12 @@ def merge_node(state: dict, config: dict) -> dict:
 
     gaps = list(dict.fromkeys(gap for finding in findings for gap in finding.gaps))
     already_challenged = {challenge.claim_id for challenge in state.get("challenges", [])}
-    prioritized = [claim for claim in claims if claim.claim_type == "causal"]
-    prioritized += [claim for claim in claims if claim.claim_type != "causal" and claim.strength == "single_source"]
-    prioritized += [claim for claim in claims if claim.claim_type == "relationship" and claim.strength == "single_source"]
+    causal_tasks = {task.id for task in state.get("plan", []) if task.kind == "causal"}
+    checkable = [claim for claim in claims if claim.claim_type != "event"]
+    prioritized = [claim for claim in checkable if claim.claim_type == "causal"]
+    prioritized += [claim for claim in checkable if claim.task_id in causal_tasks]
+    prioritized += [claim for claim in checkable if claim.claim_type != "causal" and claim.strength == "single_source"]
+    prioritized += [claim for claim in checkable if claim.claim_type == "relationship" and claim.strength == "single_source"]
     skeptic_targets = []
     for claim in prioritized:
         if claim.id not in already_challenged and claim.id not in skeptic_targets:

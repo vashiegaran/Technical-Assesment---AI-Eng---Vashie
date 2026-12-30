@@ -3,7 +3,10 @@
 > **Implementation status:** The core ingestion, local retrieval, multi-agent chat, conversation history, SSE
 > progress, citations, and graph/timeline answer views are implemented. For the current chat contract and
 > remaining exclusions, use [`10_MULTI_AGENT_SPEC.md`](10_MULTI_AGENT_SPEC.md); it supersedes older chat
-> descriptions in `04`–`06` until those pages are fully reconciled.
+> descriptions in `04`–`06` until those pages are fully reconciled. This file began as a build specification.
+> MCP (`/mcp`) and `/api/metrics` were dropped because the assessment brief does not ask for them;
+> structural graph embeddings and the seed dataset are not built;
+> see the status table in the [documentation index](../README.md#implementation-status).
 
 ## 1. The idea
 
@@ -60,7 +63,8 @@ returns similar paragraphs but cannot connect facts across documents.
 | Docker setup | `07` |
 | README with 9 sections | `07` §11 |
 | Functional validation (npm install / npm run dev / mock) | `07` §1 |
-| Bonus: memory, multi-agent, graph embeddings, hybrid search, graph UI, PageRank/communities, eval metrics | all included |
+| Bonus: memory, multi-agent, hybrid search, graph UI, PageRank/communities, eval metrics | Implemented |
+| Bonus: graph embeddings | Not implemented. Entity text embeddings (`name (type): description`) support entity linking; there are no structural embeddings such as Node2Vec |
 
 ### Scoring weights
 | Weight | Category | Main files |
@@ -98,8 +102,8 @@ visualization, upload files, see history, use settings. **Must work with zero AP
 | HTTP | `httpx` | Wikidata/Wikipedia |
 | Eval | `scikit-learn` (NMI) | |
 | Frontend | Next.js (App Router) + TypeScript + Tailwind + `react-force-graph-2d` | Node 20+ |
-| Orchestration of dev | root `package.json` + `concurrently` | |
-| Container | `docker-compose.yml` (api + web) | |
+| Orchestration of dev | root `package.json` (`npm run dev` runs `scripts/dev.mjs`, which starts the API and web) | |
+| Container | `compose.yaml` (api + web) | |
 
 ### What answers what
 | Question | Component |
@@ -164,7 +168,7 @@ flowchart LR
 ## 5. Out of scope (do NOT build)
 
 - Web search (any provider), calculator, other external tools
-- Separate MCP server process (the in-process `/mcp` endpoint is required in Tier 1, `06` §2.7)
+- MCP server or endpoint (dropped: the assessment brief does not mention MCP)
 - LLM summarization inside retrieval tools (only extractive; LLM compression lives in the agent)
 - LangGraph checkpointer (Redis/SQLite/Postgres savers)
 - Inngest, Celery, RQ, Redis, any queue server
@@ -189,8 +193,8 @@ The tier labels distinguish core requirements from enhancements; they are not se
 1. Include each Tier 2 feature when building its owning Tier 1 component: ingestion includes
   events and Wikidata linking; graph rebuild includes summaries and claim edges; retrieval
   includes MMR, community and timeline search; research includes checklists and review.
-2. **MCP is required in Tier 1.** Build the in-process `/mcp` endpoint alongside the retrieval/API
-  layer (`06` §2.7), using the same tools, stores, locks, and limits as the agent.
+2. **MCP is dropped.** The assessment brief does not ask for it, so no `/mcp` endpoint is built.
+  The tools are called directly by the agents.
 3. Follow the combined build order and satisfy **both** acceptance checklists in `07` §12–§13.
   Explain each implementation step with references to these docs, then implement and test it
   before moving on. Do not build a separate fixed-step Tier 1 research implementation first.
@@ -207,7 +211,6 @@ The tier labels distinguish core requirements from enhancements; they are not se
 | Agent | Rewrite with memory (summaries; statements → questions + assumptions), classify (route, simple_kind, temporal, format), simple path + escalation, planner (1–4 tasks; explicit/relative date ranges in code), parallel research with the Tier 2 checklist/ReAct and review loop below, subgraph builder, report (streamed, citations, assumptions line, claim rule in prompt, 20-source cap), verifier **basic** (one batched LLM call, ≤ 25 claims, faithfulness badge + unsupported list, no auto-rewrite) |
 | Ops | Streaming SSE (progress + tokens), LLM wrapper (mock/OpenAI/Anthropic/Gemini, tenacity retries, usage/cost), deadlines, task/tool-call budgets, hidden reasoning |
 | App | REST API, 5 pages incl. force-directed graph, Docker, npm scripts, tests, README, small eval (`vector_only` vs `graphrag` vs `agentic`) |
-| MCP | Required `/mcp` Streamable HTTP endpoint inside FastAPI; read-only wrappers over the shared retrieval functions; no separate process or Qdrant client (`06` §2.7) |
 
 ### Tier 2 — committed, built alongside Tier 1
 | Feature | Where | Why |
@@ -219,7 +222,7 @@ The tier labels distinguish core requirements from enhancements; they are not se
 | Wikidata linking (cached) + `wikipedia_lookup` tool (shares the same cache) | `03` §5, `04` §11 | Better entity dedup; labelled background facts |
 | Wikidata claim edges (whitelisted properties, from the same cached response) | `03` §5.1 | Fills background links news never states (e.g. subsidiary) so multi-hop paths connect |
 | Louvain vs Leiden benchmark | `03` §8.4 | Cheap, measured README table |
-| Observability: JSONL call log + `GET /api/metrics` + metrics panel | `05` §17.1, `06` §2.8, §3.6 | Per-call tokens/latency/cost/errors; aggregate latency, cost, faithfulness |
+| Observability: JSONL call log (built); `GET /api/metrics` and metrics panel (dropped) | `05` §17.1 | Per-call tokens/latency/cost/errors |
 
 ### Tier 3 — deferred (do NOT build; document in README as design/roadmap)
 | Feature | Where | Reason deferred |

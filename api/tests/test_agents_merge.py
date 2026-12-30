@@ -55,6 +55,19 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(first_target.claim_type, "causal")
         self.assertEqual(result["gaps"], ["missing"])
 
+    def test_skeptic_skips_timeline_events_and_prefers_causal_task_claims(self):
+        event = self.claim("e", "2021-12-02: Bridge opened a campus", "event", ["c1"], task_id="t1")
+        other = self.claim("o", "AWS invests RM29 billion", "fact", ["c2"], task_id="t2")
+        approvals = self.claim("a", "MIDA approved 12 data centre projects", "fact", ["c3"], task_id="t3")
+        plan = [Task(id="t3", question="q", kind="causal", agent="document", entities=[], checklist=[])]
+        state = {"plan": plan, "findings": [self.finding("t1", [event]), self.finding("t2", [other]),
+                                           self.finding("t3", [approvals])], "challenges": []}
+        result = merge_node(state, self.config)
+        by_id = {claim.id: claim for claim in result["claims"]}
+        targets = [by_id[target].text for target in result["skeptic_targets"]]
+        self.assertNotIn("2021-12-02: Bridge opened a campus", targets)
+        self.assertEqual(targets[0], "MIDA approved 12 data centre projects")
+
 
 if __name__ == "__main__":
     unittest.main()

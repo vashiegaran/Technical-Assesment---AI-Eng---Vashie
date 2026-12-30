@@ -2,7 +2,8 @@
 
 > **Target design with partial implementation.** This document primarily describes
 > the desired ingestion system, not a guarantee of current behavior. The status
-> notes below take precedence over target details. See [README](../README.md) for
+> notes below take precedence over target details. See the
+> [developer guide](../operations/developer-guide.md) for
 > setup, current limitations, security, and recovery guidance.
 
 **Implemented now:** the API starts one in-process worker, which serially claims
@@ -13,9 +14,10 @@ article, on startup, and during deletion. Health exposes worker state and queue 
 extraction recognizes stored names and aliases and a small built-in list; it emits
 co-occurrence edges, not established relationships, and no events.
 
-**Not implemented:** seed or dataset, replace/retry/delete endpoints, Wikidata,
-article or community summaries, real entity/event embeddings, retrieval, chat and
-MCP. Event merging and date parsing are conservative subsets, described below. The
+**Not implemented:** a seed dataset, a replace-document endpoint, and structural graph embeddings.
+Retry and delete endpoints, Wikidata enrichment, summaries, retrieval and chat are implemented; MCP
+was dropped (not in the assessment brief). Event merging and date parsing are conservative subsets,
+described below. The
 worker uses one process; SQLite and Qdrant are not atomically coordinated, and
 failure or crash cleanup can leave an uncertain state requiring manual recovery.
 

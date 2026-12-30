@@ -16,9 +16,10 @@ def skeptic_node(state: dict, config: dict) -> dict:
                if claim.id in state.get("skeptic_targets", [])]
     already = {challenge.claim_id for challenge in state.get("challenges", [])}
     targets = [claim for claim in targets if claim.id not in already][:SKEPTIC_MAX_CLAIMS]
-    if (not state.get("needs_skeptic") or not targets or context.near_deadline() or context.over_budget()):
+    if (not state.get("needs_skeptic") or not targets or state.get("gap_round", 0) >= 1
+            or context.near_deadline() or context.over_budget()):
         emit(context, "progress", {"node": "skeptic", "status": "skipped", "detail": "No eligible claims or budget."})
-        return {"challenges": []}
+        return {}
 
     tasks_by_id = {task.id: task for task in state.get("plan", [])}
     claims_payload = [{"id": claim.id, "text": claim.text, "claim_type": claim.claim_type,

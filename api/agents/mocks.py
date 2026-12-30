@@ -9,7 +9,6 @@ from api.agents.types import (
 	ClaimFlag,
 	FinalClaim,
 	FinalizeOutput,
-	GapQuery,
 	IntentOutput,
 	Plan,
 	PlannedTask,
@@ -140,14 +139,17 @@ def mock_planner(question: str, *, entities: list[str], date_from: str | None = 
 	return Plan(tasks=tasks[:3])
 
 
-def mock_research_step(task, checklist, evidence, available_tools) -> ResearchStep:
+def mock_research_step(task, checklist, evidence, planned_actions, step_index) -> ResearchStep:
 	updates = []
 	handles = [item["handle"] for item in evidence if item.get("mentions_entity")]
 	for item in checklist:
 		if item.get("rule") == "llm" and handles:
 			updates.append({"id": item["id"], "met": True, "evidence_handles": handles[:2]})
-	action = available_tools[0] if available_tools else "finish"
-	return ResearchStep.model_validate({"checklist_updates": updates, "action": action, "args": {}})
+	if step_index < len(planned_actions):
+		tool, args = planned_actions[step_index]
+		return ResearchStep.model_validate({"checklist_updates": updates, "action": tool, "args": args,
+											"reason": "deterministic demo plan"})
+	return ResearchStep.model_validate({"checklist_updates": updates, "action": "finish"})
 
 
 def mock_research_finalize(question: str, sources: list[dict], entity_names: list[str]) -> FinalizeOutput:
@@ -205,7 +207,7 @@ def mock_reviewer(claims, challenges, gaps) -> ReviewJudgement:
 	flags = []
 	for claim in claims:
 		flag = "unsupported" if not claim.source_keys else "hedge" if claim.id in challenged else "ok"
-		flags.append(ClaimFlag(claim_id=claim.id, flag=flag, note="Deterministic mock review."))
+		flags.append(ClaimFlag(claim_id=claim.id, flag=flag))
 	return ReviewJudgement(claim_flags=flags)
 
 

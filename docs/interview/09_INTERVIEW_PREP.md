@@ -110,10 +110,10 @@
 | Question / edge case | Handling (built) | Improve (trade-off) |
 |---|---|---|
 | "Why was this answer slow?" | `metadata.metrics.node_timings` per answer; JSONL log shows each LLM/tool call with ms | Trace-tree UI (Langfuse/LangSmith) |
-| "How much does a question cost?" | Per-answer `cost_usd`; `/api/metrics` avg cost per route | Budget alerts |
+| "How much does a question cost?" | Per-answer `cost_usd` in `messages.metadata` | Budget alerts, aggregate dashboard |
 | "Why is this answer wrong?" | `request_id` links the answer to every LLM/tool call; sources + scores + faithfulness stored; prompts/responses with `DEBUG_TRACE=1` | Always-on prompt capture in a secured trace store |
-| LLM failures / retries | JSONL `status` + `attempts`; `/api/metrics` error counts | Alerting on error rate |
-| Quality drift over time | Avg faithfulness and escalation rate in `/api/metrics`; eval script re-runnable | Scheduled eval runs, regression dashboards |
+| LLM failures / retries | JSONL `status` + `attempts` | Alerting on error rate |
+| Quality drift over time | Per-answer faithfulness and the answer evaluation endpoints; `scripts/agent_eval.py` is re-runnable | Scheduled eval runs, regression dashboards |
 | Sensitive text in logs | Prompts not logged by default; keys never logged; logs gitignored | Redaction, retention policies |
 
 ## 8. Security
@@ -230,16 +230,16 @@ matching nor a review queue is implemented in this assessment component.
 Density-aware slicing, plan reuse, paging/compression, request-wide cost caps, verifier auto-rewrite. I
 designed them, but 30 documents don't need them — documented with trade-offs.
 
-**Why include MCP?**
-It exposes the same bounded retrieval functions to compatible clients at `/mcp` inside FastAPI.
-The agent calls those functions directly. Both paths share one Qdrant client and graph cache;
-MCP is required scope, not an extra server. Demonstrate this only after its acceptance tests pass.
+**Why no MCP endpoint?**
+The brief doesn't ask for one. The retrieval tools are plain functions the agents call directly, so
+exposing them over MCP later would be a thin wrapper in the same FastAPI process, sharing the one
+Qdrant client and graph cache rather than adding a second server.
 
 **Do you have LLM observability?**
 Yes, lightweight. Every answer stores its route, per-node timings, tokens, cost, tools used, sources
 and a faithfulness score, plus a `request_id`. A JSONL log records each LLM and tool call (model,
-tokens, latency, status, retries). `/api/metrics` aggregates latency (avg/p95), cost per route,
-faithfulness and errors, shown in Settings. In production I'd add self-hosted Langfuse or LangSmith
+tokens, latency, status, retries). Answers can also be scored from the Evaluation page. I did not
+build aggregate dashboards. In production I'd add self-hosted Langfuse or LangSmith
 for trace trees and prompt versioning.
 
 **What would you do with one more week?**

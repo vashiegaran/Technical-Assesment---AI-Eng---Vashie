@@ -9,6 +9,7 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 
 from api.agents.context import RequestContext
+from api.agents.budget import BudgetedClient, RequestBudget
 from api.agents.context import CancelledRequest
 from api.agents.evidence import EvidenceStore
 from api.agents.graph import build_graph
@@ -71,6 +72,8 @@ def run_query(app_state, request, emit, cancelled: Event | None = None) -> Query
     client, warning = create_client(settings)
     request_id = str(uuid4())
     ledger = UsageLedger(request_id=request_id, conversation_id=conversation_id)
+    budget = RequestBudget(ledger)
+    client = BudgetedClient(client, budget)
     models = app_state.get("ranking_models") if isinstance(app_state, dict) else getattr(app_state, "ranking_models", None)
     tool_context = ToolContext(database_path, worker, settings, date.today(), models or default_models())
     deadline_seconds = DEADLINE_SIMPLE_S
@@ -84,6 +87,7 @@ def run_query(app_state, request, emit, cancelled: Event | None = None) -> Query
         evidence=EvidenceStore(),
         client=client,
         ledger=ledger,
+        budget=budget,
     )
     if warning:
         emit("progress", {"node": "intent", "status": "started", "detail": warning})
@@ -148,7 +152,7 @@ def run_query(app_state, request, emit, cancelled: Event | None = None) -> Query
         metrics={"latency_ms": elapsed, "node_timings": request_context.node_timings,
                  "llm_calls": len(records), "tokens_in": token_inputs, "tokens_out": token_outputs,
                  "cost_usd": cost, "tool_calls": len(request_context.tool_calls),
-                 "gap_rounds": final_state.get("gap_round", 0)},
+                 "gap_rounds": final_state.get("gap_round", 0), "budget": budget.snapshot()},
         agent_traces=[{"sequence": trace["sequence"], "node": trace["node"], "status": trace["status"],
                    "input": json.loads(trace["input_json"]),
                    "output": json.loads(trace["output_json"]) if trace["output_json"] else None,

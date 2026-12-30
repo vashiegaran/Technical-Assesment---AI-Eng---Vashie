@@ -56,7 +56,7 @@ class PlannerTests(unittest.TestCase):
         self.assertEqual(task.agent, "graph")
         self.assertEqual((task.date_from, task.date_to), ("2023-01-01", "2025-12-31"))
 
-    def test_comparison_and_timeline_requirements_create_hybrid_and_temporal_tasks(self):
+    def test_comparison_and_timeline_requirements_create_document_and_temporal_tasks(self):
         self.context.client = FakeLLM(json_scripts={"agent_planner": [{
             "tasks": [{"question": "What is Malaysia's semiconductor ecosystem?", "kind": "entity_profile",
                        "entities": ["Malaysia"]}]
@@ -67,8 +67,45 @@ class PlannerTests(unittest.TestCase):
         result = planner_node(state, self.config)
         self.assertEqual([task.kind for task in result["plan"]], ["temporal", "comparison", "entity_profile"])
         self.assertEqual(result["plan"][0].agent, "timeline")
-        self.assertEqual(result["plan"][1].agent, "hybrid")
+        self.assertEqual(result["plan"][1].kind, "comparison")
+        self.assertEqual(result["plan"][1].agent, "document")
+        self.assertEqual([item.rule for item in result["plan"][1].checklist[:3]],
+                         ["entity_covered:Malaysia", "entity_covered:ASE", "entity_covered:Google"])
         self.assertEqual(result["plan"][1].question, state["original_question"])
+
+    def test_causal_signal_forces_a_document_causal_task(self):
+        self.context.client = FakeLLM(json_scripts={"agent_planner": [{
+            "tasks": [{"question": "Who is MIDA?", "kind": "global", "entities": ["Malaysia"]}]}]})
+        state = {"original_question": "Did Nvidia lead to more projects in Malaysia?",
+                 "standalone_question": "Did Nvidia lead to more projects in Malaysia?",
+                 "entities": ["Nvidia", "Malaysia"], "causal": True}
+        result = planner_node(state, self.config)
+        causal = [task for task in result["plan"] if task.kind == "causal"]
+        self.assertEqual(len(causal), 1)
+        self.assertEqual(causal[0].agent, "document")
+
+    def test_lookup_task_keeps_no_entities_and_runs_on_the_document_agent(self):
+        self.context.client = FakeLLM(json_scripts={"agent_planner": [{"tasks": [
+            {"question": "Compare the investments.", "kind": "comparison", "entities": ["Nvidia", "Malaysia"]},
+            {"question": "Which government agencies are named and what do they do?", "kind": "lookup",
+             "entities": []},
+        ]}]})
+        state = {"original_question": "Compare the investments and name the agencies.",
+                 "standalone_question": "Compare the investments and name the agencies.",
+                 "entities": ["Nvidia", "Malaysia"], "comparison": True, "temporal": True, "causal": True}
+        result = planner_node(state, self.config)
+        self.assertEqual([task.kind for task in result["plan"]], ["temporal", "comparison", "causal", "lookup"])
+        lookup = result["plan"][3]
+        self.assertEqual((lookup.agent, lookup.entities), ("document", []))
+        self.assertEqual([item.rule for item in lookup.checklist], ["llm", "min_sources:2"])
+
+    def test_plan_is_capped_at_four_tasks_and_distinct_lookups_are_both_kept(self):
+        lookups = [{"question": f"Which {topic} are named?", "kind": "lookup", "entities": []}
+                   for topic in ("agencies", "people", "companies", "places", "products")]
+        self.context.client = FakeLLM(json_scripts={"agent_planner": [{"tasks": lookups}]})
+        result = planner_node({"standalone_question": "Name things.", "entities": ["Nvidia"]}, self.config)
+        self.assertEqual(len(result["plan"]), 4)
+        self.assertEqual(len({task.question for task in result["plan"]}), 4)
 
     def test_comparison_checklist_covers_every_requested_entity(self):
         from api.agents.checklists import build_checklist
@@ -87,3 +124,9 @@ class PlannerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+class PlannedTaskTruncationTests(unittest.TestCase):
+    def test_extra_checklist_over_limit_is_truncated_not_rejected(self):
+        from api.agents.types import Plan
+        plan = Plan.model_validate({"tasks": [{"question": "q", "kind": "comparison",
+                                               "extra_checklist": ["a", "b", "c"]}]})
+        self.assertEqual(plan.tasks[0].extra_checklist, ["a", "b"])

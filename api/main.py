@@ -8,12 +8,13 @@ import stat
 from typing import Literal
 from uuid import UUID, uuid4
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import Body, FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from api.config import DATABASE_PATH, DATA_DIRECTORY
-from api.dashboard import get_document, get_entity_summary, get_graph, get_health, list_documents, list_events
+from api.dashboard import (get_document, get_entity_summary, get_graph, get_health, get_settings, list_documents,
+                           list_events, update_settings)
 from api.db import initialize_database, read_connection, write_transaction
 from api.ingest.extract import DOCX_MEDIA_TYPE, XLSX_MEDIA_TYPE, DocumentExtractionError, MissingParserError, extract_document
 from api.ingest.worker import IngestionWorker
@@ -94,7 +95,7 @@ def create_app(*, database_path: Path = DATABASE_PATH, upload_directory: Path = 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=ALLOWED_ORIGINS,
-        allow_methods=["GET", "POST", "DELETE"],
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
         allow_headers=["Content-Type"],
         expose_headers=["Content-Disposition"],
     )
@@ -119,6 +120,17 @@ def create_app(*, database_path: Path = DATABASE_PATH, upload_directory: Path = 
         enrichment_worker = app.state.wikidata_worker
         result["wikidata"] = enrichment_worker.status() if enrichment_worker is not None else None
         return result
+
+    @app.get("/api/settings")
+    def settings() -> dict:
+        return get_settings(database_path=database_path)
+
+    @app.put("/api/settings")
+    def save_settings(payload: object = Body(...)) -> dict:
+        try:
+            return update_settings(payload, database_path=database_path)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
 
     @app.get("/api/documents")
     def documents(status: str | None = None, search: str | None = Query(None, max_length=200),

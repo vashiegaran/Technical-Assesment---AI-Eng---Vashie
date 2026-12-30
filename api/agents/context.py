@@ -3,6 +3,7 @@ from threading import Event, Lock
 import time
 from typing import Callable
 
+from api.agents.budget import RequestBudget
 from api.llm.usage import UsageLedger
 from api.tools.common import ToolContext
 from api.tools.models import ModelProvider
@@ -28,8 +29,10 @@ class RequestContext:
     tool_calls: list = field(default_factory=list)
     agent_traces: list[dict] = field(default_factory=list)
     trace_lock: Lock = field(default_factory=Lock, repr=False)
-    llm_call_cap: int = 30
-    input_token_cap: int = 120_000
+    budget: RequestBudget = field(default_factory=RequestBudget)
+
+    def __post_init__(self) -> None:
+        self.budget.attach_ledger(self.ledger)
 
     def time_left(self) -> float:
         return max(0.0, self.deadline - time.monotonic())
@@ -39,11 +42,13 @@ class RequestContext:
 
         return self.time_left() < NEAR_DEADLINE_S
 
+    def research_near_deadline(self) -> bool:
+        from api.agents.limits import DOWNSTREAM_RESERVE_SECONDS, NEAR_DEADLINE_S
+
+        return self.time_left() - DOWNSTREAM_RESERVE_SECONDS < NEAR_DEADLINE_S
+
     def over_budget(self) -> bool:
-        records = self.ledger.records
-        calls = len(records)
-        tokens = sum(record.tokens_in or 0 for record in records)
-        return calls >= self.llm_call_cap or tokens >= self.input_token_cap
+        return self.budget.over_budget()
 
     def is_cancelled(self) -> bool:
         return self.cancelled.is_set()

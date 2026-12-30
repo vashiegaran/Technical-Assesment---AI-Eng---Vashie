@@ -1,11 +1,11 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from api.tools.types import EventRef, PathResult
 
 
-TaskKind = Literal["entity_profile", "relation", "multi_hop", "comparison", "temporal", "causal", "global"]
+TaskKind = Literal["entity_profile", "relation", "multi_hop", "comparison", "temporal", "causal", "global", "lookup"]
 AgentName = Literal["graph", "document", "hybrid", "timeline"]
 
 
@@ -41,6 +41,7 @@ class Claim(BaseModel):
     strength: Literal["multi_source", "single_source"] = "single_source"
     edge: dict | None = None
     flag: Literal["ok", "hedge", "unsupported"] = "ok"
+    evidence_tools: list[str] = Field(default_factory=list)
 
 
 class ToolCallLog(BaseModel):
@@ -63,6 +64,8 @@ class Finding(BaseModel):
     counts_by_year: dict[str, int] = Field(default_factory=dict)
     edges: list = Field(default_factory=list)
     round: int = 0
+    decisions: list[dict] = Field(default_factory=list)
+    retrieved_keys: list[str] = Field(default_factory=list)
 
 
 class Challenge(BaseModel):
@@ -76,8 +79,8 @@ class Challenge(BaseModel):
 class Review(BaseModel):
     ready: bool
     unmet: list[str]
-    gap_tasks: list[Task]
     claim_flags: dict[str, str]
+    notes: list[str] = Field(default_factory=list)
 
 
 class Verification(BaseModel):
@@ -88,7 +91,6 @@ class Verification(BaseModel):
 
 
 class IntentOutput(BaseModel):
-    reasoning: str = ""
     standalone_question: str
     assumptions: list[str] = Field(default_factory=list)
     route: Literal["chitchat", "simple", "complex"]
@@ -110,9 +112,13 @@ class PlannedTask(BaseModel):
     date_to: str | None = None
     extra_checklist: list[str] = Field(default_factory=list, max_length=2)
 
+    @field_validator("extra_checklist", mode="before")
+    @classmethod
+    def _truncate_extra_checklist(cls, value):
+        return value[:2] if isinstance(value, list) else value
+
 
 class Plan(BaseModel):
-    reasoning: str = ""
     tasks: list[PlannedTask]
 
 
@@ -122,7 +128,6 @@ class SummarizeClaim(BaseModel):
 
 
 class SummarizeOutput(BaseModel):
-    reasoning: str = ""
     claims: list[SummarizeClaim] = Field(default_factory=list)
     gaps: list[str] = Field(default_factory=list)
 
@@ -134,10 +139,11 @@ class ChecklistUpdate(BaseModel):
 
 
 class ResearchStep(BaseModel):
-    reasoning: str = ""
     checklist_updates: list[ChecklistUpdate] = Field(default_factory=list)
-    action: Literal["graph_search", "path_search", "hybrid_search", "community_search", "finish"]
+    action: Literal["graph_search", "path_search", "hybrid_search", "community_search", "timeline_search", "finish"]
     args: dict = Field(default_factory=dict)
+    gap_id: str | None = None
+    reason: str = ""
 
 
 class FinalClaim(BaseModel):
@@ -148,9 +154,33 @@ class FinalClaim(BaseModel):
 
 
 class FinalizeOutput(BaseModel):
-    reasoning: str = ""
-    claims: list[FinalClaim] = Field(default_factory=list, max_length=8)
+    claims: list[FinalClaim] = Field(default_factory=list, max_length=12)
     gaps: list[str] = Field(default_factory=list)
+    checklist_updates: list[ChecklistUpdate] = Field(default_factory=list)
+
+
+class TimelineGapSearch(BaseModel):
+    gap_id: str
+    tool: Literal["hybrid_search", "graph_search", "path_search"]
+    query: str
+    entities: list[str] = Field(default_factory=list, max_length=5)
+    source: str | None = None
+    target: str | None = None
+
+
+class TimelineGapPlan(BaseModel):
+    searches: list[TimelineGapSearch] = Field(default_factory=list, max_length=2)
+
+
+class TimelineGapEvent(BaseModel):
+    date: str
+    what: str
+    who: list[str] = Field(default_factory=list)
+    handles: list[str] = Field(default_factory=list)
+
+
+class TimelineGapExtraction(BaseModel):
+    events: list[TimelineGapEvent] = Field(default_factory=list, max_length=8)
 
 
 class SkepticQuery(BaseModel):
@@ -160,7 +190,6 @@ class SkepticQuery(BaseModel):
 
 
 class SkepticPlan(BaseModel):
-    reasoning: str = ""
     queries: list[SkepticQuery] = Field(default_factory=list)
     graph_entity: str | None = None
     alt_path: dict | None = None
@@ -170,26 +199,18 @@ class SkepticVerdict(BaseModel):
     claim_id: str
     verdict: Literal["contradicts", "alternative_explanation", "weakens", "none_found"]
     evidence_handles: list[str] = Field(default_factory=list)
-    note: str
+    note: str = ""
 
 
 class SkepticVerdicts(BaseModel):
-    reasoning: str = ""
     challenges: list[SkepticVerdict] = Field(default_factory=list)
 
 
 class ClaimFlag(BaseModel):
     claim_id: str
     flag: Literal["ok", "hedge", "unsupported"]
-    note: str
-
-
-class GapQuery(BaseModel):
-    task_id: str
-    query: str
 
 
 class ReviewJudgement(BaseModel):
-    reasoning: str = ""
     claim_flags: list[ClaimFlag] = Field(default_factory=list)
-    gap_queries: list[GapQuery] = Field(default_factory=list)
+    review_notes: list[str] = Field(default_factory=list, max_length=8)

@@ -1,5 +1,16 @@
 # 10 — Multi-Agent Chat: Tools and Agents (Implementation Spec)
 
+> **Update (research engine).** The Research stage described in §8.5 (separate seeded loops per agent, one
+> LLM step, a separate timeline routine with its own gap-planning call, `hybrid` agent for comparisons) has
+> been replaced by a shared Research Engine. The current behaviour is documented in
+> `13_END_TO_END_FLOW.md` (sections 3.2, 7.3, 8 and 9) and measured in `12_TEST_RESULTS.md` (Version 3).
+> In short: Graph, Document and Timeline agents run one engine and may use all five tools; the LLM chooses
+> the first tool; up to 3 LLM decision steps and 5 tool actions per branch; comparison tasks run on the
+> Document agent with `kind="comparison"`; claims are built from the evidence retrieved; and one
+> request-wide budget (`api/agents/budget.py`) gates every LLM call. Where this file conflicts with `13`
+> on Research, **`13` wins**; §8.5.2 (seed action), §8.5.4 (Timeline Researcher rounds) and the
+> `MAX_RESEARCH_STEPS = 1` / `TIMELINE_GAP_ROUNDS` constants are superseded.
+
 > **Status: IMPLEMENTED AND TESTED.** The backend retrieval tools, local reranker/MMR, LangGraph agents,
 > chat/conversation API, mock-mode workflow, and SSE chat UI now follow this contract. Future edits must
 > preserve these schemas and limits. Where this file
@@ -55,8 +66,8 @@ A chat feature over the existing knowledge base (SQLite + local Qdrant + Network
 |---|---|
 | Orchestration | **LangGraph** `StateGraph`, **no checkpointer** (chat memory is the `messages` table). Fan-out with `Send`. |
 | Agents that call tools in a loop | Graph Researcher, Document Researcher, Skeptic |
-| Deterministic specialist (no LLM) | Timeline Researcher |
-| Single-LLM-call agents | Intent & Rewrite, Planner, Reviewer, Writer |
+| Bounded specialist with up to two optional gap-search rounds | Timeline Researcher |
+| Single-LLM-call agents | Intent & Rewrite, Planner, Reviewer, Writer (plus per-round Timeline gap planning/extraction only when candidates exist) |
 | Pure code (not agents) | Merge, citation check, answer-subgraph builder, timeline view builder, persistence |
 | Simple questions | One pass: intent → retrieve → summarize → write → verify. No planner, no researchers. |
 | Models | `fast` role for small steps, `strong` role for Planner and Writer. Roles come from `settings` (`llm_model_fast`, `llm_model`). |
@@ -134,7 +145,7 @@ After the feature works, update `00`, `05`, `08` and the README so they no longe
 | 1 | Planner | 1 LLM call + code | strong | none | complex only |
 | 2 | Graph Researcher | bounded tool loop | fast | `graph_search`, `path_search`, `community_search` | tasks with `agent="graph"` |
 | 3 | Document Researcher | bounded tool loop | fast | `hybrid_search` | tasks with `agent="document"` |
-| 4 | Timeline Researcher | deterministic, **no LLM** | — | `timeline_search` | tasks with `agent="timeline"` |
+| 4 | Timeline Researcher | archive-first; up to two bounded gap rounds | fast | `timeline_search`, `hybrid_search`, `graph_search`, `path_search` | tasks with `agent="timeline"` |
 | — | Merge | code | — | — | after research |
 | 5 | Skeptic | bounded tool loop | fast | `hybrid_search`, `graph_search`, `path_search` | only if `needs_skeptic` |
 | 6 | Reviewer | 1 LLM call + code | fast | none | complex only |
@@ -160,9 +171,7 @@ flowchart TD
     A4 --> M
     M --> A5[5 Skeptic]
     A5 --> A6[6 Reviewer]
-    A6 -->|gap tasks, 1 round max| A2
-    A6 -->|gap tasks, 1 round max| A3
-    A6 -->|ready| A7[7 Writer]
+   A6 --> A7[7 Writer]
     A7 --> V[Citation check]
     V --> VW[Build views]
     VW --> S[Save]
@@ -170,8 +179,8 @@ flowchart TD
 ```
 
 - Stage order is **sequential**. Inside the research stage, tasks run **in parallel** (max 3).
-- The Reviewer may send **one** round of gap tasks back to research (`MAX_GAP_ROUNDS = 1`). After a gap
-  round the flow is: research → merge → skeptic (only unchallenged claims) → reviewer (cannot loop again).
+- Timeline Researcher may run up to **two** bounded gap-search rounds, recomputing timeline gaps after each extraction.
+- Reviewer runs once after Merge and Skeptic. It returns claim flags, checklist gaps, and concise guidance to Writer; it does not dispatch research.
 - Every node is wrapped by `traced_node` (§9.3): it emits progress events, records timings, checks
   cancellation and the deadline.
 
@@ -204,10 +213,9 @@ MAX_QUESTION_CHARS = 1000
 HISTORY_MESSAGES = 20                # last 20 messages (10 turns), oldest first
 
 MAX_TASKS = 3
-MAX_GAP_TASKS = 2
-MAX_GAP_ROUNDS = 1
 MAX_PARALLEL_TASKS = 3
 MAX_TOOL_CALLS_PER_TASK = 5
+TIMELINE_GAP_ROUNDS = 2
 
 GRAPH_MAX_HOPS = 2                   # graph_search neighbourhood; default comes from settings.graph_hops (clamped to 1..2)
 GRAPH_MAX_NEIGHBORHOOD_NODES = 60
@@ -261,7 +269,7 @@ MAX_VERIFY_CLAIMS = 25
 
 DEADLINE_SIMPLE_S = 30
 DEADLINE_COMPLEX_S = 90
-NEAR_DEADLINE_S = 15                 # below this, skip optional nodes (skeptic, gap round)
+NEAR_DEADLINE_S = 15                 # below this, skip optional nodes (Skeptic, Timeline gap searches)
 MAX_LLM_CALLS = 30                   # per request; above this skip optional nodes
 MAX_INPUT_TOKENS = 120_000           # per request; above this skip optional nodes
 SUMMARY_MARKER = "<<<SUMMARY>>>"
@@ -381,7 +389,7 @@ nothing is **dropped**.
 
 ```python
 TaskKind = Literal["entity_profile","relation","multi_hop","comparison","temporal","causal","global"]
-AgentName = Literal["graph","document","timeline"]
+AgentName = Literal["graph","document","hybrid","timeline"]
 
 class ChecklistItem(BaseModel):
     id: str                        # "<task_id>.<n>" e.g. "t1.2"
@@ -428,7 +436,7 @@ class Finding(BaseModel):
     events: list[EventRef] = []
     counts_by_year: dict[str, int] = {}
     edges: list[EdgeRef] = []
-    round: int = 0                 # 0 = first wave, 1 = gap round
+   round: int = 0                 # research dispatch round
 
 class Challenge(BaseModel):
     claim_id: str
@@ -439,9 +447,9 @@ class Challenge(BaseModel):
 
 class Review(BaseModel):
     ready: bool
-    unmet: list[str]               # plain-language unmet items (become answer gaps)
-    gap_tasks: list[Task]          # <= MAX_GAP_TASKS
-    claim_flags: dict[str, str]    # claim_id -> "ok" | "hedge" | "unsupported"
+   unmet: list[str]               # plain-language unmet items (become answer gaps)
+   claim_flags: dict[str, str]    # claim_id -> "ok" | "hedge" | "unsupported"
+   notes: list[str]               # concise guidance passed to Writer
 
 class Verification(BaseModel):
     faithfulness: float            # 0..1
@@ -1319,17 +1327,29 @@ task entity name (or the first sentence), `source_keys=[key]`.
 
 **Return:** `{"findings": [Finding(...)]}` (append reducer). Emit SSE `finding` and `progress`.
 
-#### 8.5.4 Agent 4 — Timeline Researcher (deterministic)
+#### 8.5.4 Agent 4 — Timeline Researcher (archive-first, bounded LLM gap search)
 
-1. `timeline_search` (seed call above). No LLM calls.
-2. Run `apply_rules`. For each returned event create
+1. Code runs `timeline_search` for the task entity family and date range. Month/year precision is preserved when
+   identifying gaps. Code proposes at most 4 candidate windows: long intervals between adjacent events and uncovered
+   boundaries inside an explicitly requested date range.
+2. If candidate windows exist, one fast LLM call chooses at most 2 relevant follow-up searches. Each action names a
+   candidate `gap_id`, a focused query and a tool: `hybrid_search`, `graph_search`, or `path_search`. Entities and
+   date windows are restricted by code to the candidate. Graph/path tools use the local graph (including stored
+   Wikidata-origin edges); no external Wikidata request is made.
+3. Code runs the selected calls in the candidate date windows. A second fast LLM call may extract up to 8 events from
+   retrieved article chunks. Every extracted event must have an explicit ISO date and at least one valid evidence
+   handle; article publication dates alone are not event dates. Forecasts, goals, page titles and generic descriptions
+   are not events. Invalid dates or source handles are dropped.
+4. Run `apply_rules`. For each archive timeline event and validated extracted event create
    `Claim(claim_type="event", text=f"{event.date}: {event.what}", date=event.date, source_keys=event.source_keys,
-   found_by="timeline")`. Events with no `source_keys` are skipped.
-3. **Gaps (code):** for each year in `years_between(date_from, date_to)` with `counts_by_year.get(str(year), 0) == 0` →
+   found_by="timeline")`. Merge same-month near-duplicates and their source keys. Events without evidence keys are skipped.
+5. **Gaps (code):** for each year in `years_between(date_from, date_to)` with `counts_by_year.get(str(year), 0) == 0` →
    `"No events found for {year}"` (only when both dates are set). If `total_available > len(events)` →
-   `"{n} more events not listed"`.
-4. Store `events`, `counts_by_year` in the `Finding`.
-5. **Failure:** tool error → `Finding` with `gaps=["Tool timeline_search failed: <code>"]`.
+   `"{n} more events not listed"`. A searched candidate with no explicit dated source event is reported as a gap.
+6. Store `events`, `counts_by_year`, and all timeline/tool calls in the `Finding`. Hard bounds: one gap-planning call,
+   at most two follow-up tools, one extraction call, and no recursive gap loop.
+7. **Failure:** initial tool error → `Finding` with `gaps=["Tool timeline_search failed: <code>"]`; gap-plan/extraction
+   errors retain the initial timeline result and record the failed follow-up.
 
 ### 8.6 Merge (`nodes/merge.py`) — code
 
@@ -1412,56 +1432,20 @@ unavailable."`.
 
 ### 8.8 Agent 6 — Reviewer (`nodes/reviewer.py`)
 
-**Input:** `plan`, `claims`, `challenges`, merged checklists, `gap_round`, budget state.
+**Input:** original question, planned tasks and checklist status, merged claims with their cited source text,
+and Skeptic challenges. The Reviewer does not call retrieval tools or dispatch more research.
 
-**Step 1 — code analysis:**
+**Code analysis:** unmet required checklist items become concise `unmet` gaps for the Writer. Claims with no
+source keys are marked `unsupported`. Any claim already challenged by the Skeptic is at least `hedge`.
 
-1. `unmet` = all unmet **required** checklist items per task → plain text `"{task.question}: {item.text}"`.
-2. **Retryable gaps** (only if `gap_round < MAX_GAP_ROUNDS` and not near deadline / over LLM cap):
+**LLM (fast, one call when reviewable claims exist):** returns `claim_flags` (`ok`, `hedge`, `unsupported`)
+and up to eight `review_notes`. The notes identify unanswered parts of the original question, cross-task conflicts,
+or material claim/source mismatches. They are guidance, not evidence; the Writer must ground the answer in supplied
+claims and sources. The Reviewer never invents facts or search instructions.
 
-   | unmet item rule | retry task |
-   |---|---|
-   | `path_found` (path_search ran with `max_hops < PATH_MAX_HOPS`) | same task, `agent="graph"`, `hints={"hops": min(max_hops+1, PATH_MAX_HOPS)}` |
-   | `evidence_per_hop`, `min_sources:N`, `entity_covered_any`, `entity_covered:*`, `llm` | `agent="document"`, kind `causal` if original kind was `causal` else keep kind, `hints={"limit": 20, "query": <from step 2>}` |
-   | `has_event`, `has_date`, `has_who`, `period_covered`, `communities:N` | **not retryable** (reported as gaps) |
-
-   Gap task ids `g1`, `g2`; ≤ `MAX_GAP_TASKS`; same dates as the original task.
-3. Unsupported claims: any claim with empty `source_keys` → flag `unsupported`.
-
-**Step 2 — LLM (fast, one call, skipped if there are no claims):**
-
-```python
-class ClaimFlag(BaseModel):
-    claim_id: str
-    flag: Literal["ok","hedge","unsupported"]
-    note: str
-class GapQuery(BaseModel):
-    task_id: str
-    query: str
-class ReviewJudgement(BaseModel):
-    reasoning: str
-    claim_flags: list[ClaimFlag]
-    gap_queries: list[GapQuery]    # rewritten search queries for retryable document gaps
-```
-System prompt (`REVIEWER_SYSTEM`):
-> You audit research claims before an answer is written. For each claim return `ok` if its cited source text
-> states it; `hedge` if it is a causal claim supported only by co-occurrence, or if a challenge offers a
-> different cause or contradiction; `unsupported` if the cited text does not state it. For each retryable gap
-> write one better search query (different wording from the task question).
-> Input: claims with their source text excerpts (first 300 characters per source), challenges, gaps.
-
-**Step 3 — decision (code):**
-
-- `claim_flags`: apply to `Claim.flag`. A claim with a `contradicts` challenge is forced to `hedge` at least.
-- If retryable gaps exist → `ready=False`, `gap_tasks` built with the `gap_queries` (fallback query =
-  task question + " " + item text). Flow returns to research (§9.1).
-- Else `ready=True`; `unmet` becomes part of `gaps` (deduped) for the Writer.
-- Increment `gap_round` when emitting gap tasks.
-
-**Fallback (LLM failure):** all claims `ok` unless they have a challenge (`hedge`) or no sources
-(`unsupported`).
-
-Emit SSE `review`.
+**Output:** `Review(ready=True, unmet, claim_flags, notes)`. The graph proceeds directly to Writer. The Writer gets
+the full merged evidence, Skeptic verdicts, review notes, and unmet checklist items, then writes the answer once.
+On LLM failure, code/mock review still marks unsupported claims and reports checklist gaps. Emit SSE `review`.
 
 ### 8.9 Agent 7 — Writer (`nodes/writer.py`)
 
@@ -1579,15 +1563,15 @@ See §11.3.
 | `research` | §8.5 (dispatches graph/document/timeline by `task.agent`) | → `merge` (waits for all branches) |
 | `merge` | §8.6 | → `skeptic` |
 | `skeptic` | agent 5 | → `reviewer` |
-| `reviewer` | agent 6 | `ready` → `writer`; not ready → `Send("research", {"task": g, "round": 1})` per gap task |
+| `reviewer` | agent 6 | → `writer` with review notes and unmet checklist items |
 | `writer` | agent 7 | `verify` |
 | `verify` | §8.10 | `views` |
 | `views` | §8.11 | `save` |
 | `save` | §11.3 | END |
 
 Use `StateGraph(AgentState)`, `add_conditional_edges` for routing, `Send` for fan-out. Compile **once** at
-startup (no checkpointer). After a gap round: research → merge → skeptic (only unchallenged claims) → reviewer;
-`gap_round` already equals `MAX_GAP_ROUNDS`, so the reviewer must return `ready=True`.
+startup (no checkpointer). Timeline gap searches are bounded within the timeline research node; Reviewer does not
+dispatch another research round.
 
 ### 9.2 Request context (passed via `config["configurable"]`)
 
@@ -1614,7 +1598,7 @@ request. Skipped optional nodes emit `status:"skipped"` with a `detail`.
 - `deadline = now + DEADLINE_SIMPLE_S` for simple/chitchat, `DEADLINE_COMPLEX_S` once the route is `complex`
   (the clock starts at request start; re-evaluated after `intent` and after escalation: use
   `max(remaining, DEADLINE_COMPLEX_S − elapsed)`).
-- Skip `skeptic` and gap rounds when `near_deadline()` or `over_budget()`.
+- Skip `skeptic` when `near_deadline()` or `over_budget()`; timeline gap rounds are individually bounded and check deadlines.
 - Research loop checks `is_cancelled()` and `near_deadline()` before every tool call.
 - If the Writer cannot start before the deadline: use the template fallback and set `error="timeout_partial"`.
 - One research branch failing (exception) → `Finding` with `gaps=["Research failed: <agent>"]`; others continue.
@@ -1641,7 +1625,7 @@ One pure function per LLM node. Same input → same output. No randomness, no ne
 | `agent_simple_summarize` | Same as `agent_research_finalize` over the context (top 5). |
 | `agent_skeptic_plan` | For each target claim: query 1 = `"despite " + first entity`; query 2 = `"other reasons " + 3 longest words of the claim text`. `graph_entity` = first task entity of the claim. `alt_path` = null. |
 | `agent_skeptic_verdict` | For each claim: look at new sources; if any contains a cue word (`despite|however|but|unaffected|denied|instead|other reasons|due to|because of|constraint|shortage`) **and** an entity name of the claim → `alternative_explanation` citing it; else `none_found`. `note` = `"A source mentions another factor."` / `"No counter-evidence found in the searches run."` |
-| `agent_reviewer` | `claim_flags`: `unsupported` if no sources; `hedge` if a challenge ≠ `none_found` exists; else `ok`. `gap_queries`: `task.question + " " + item text`. |
+| `agent_reviewer` | `claim_flags`: `unsupported` if no sources; `hedge` if a challenge ≠ `none_found` exists; else `ok`. `review_notes`: concise coverage, conflict, or claim/source guidance for Writer. |
 | `agent_writer` | Template (below), streamed word by word, prefixed `[Mock] `. |
 | `agent_verifier` | Skipped (rule pass only). |
 
@@ -1734,7 +1718,7 @@ message is saved with `metadata.error = "cancelled"`.
 | `plan` | `{tasks:[{id,kind,agent,question,entities,date_from,date_to,checklist}]}` | after planner |
 | `finding` | `{task_id, agent, round, checklist, gaps, tool_calls:[{tool,results,ms,error}]}` | after each research branch |
 | `challenge` | `{claim_id, verdict, note}` | per skeptic challenge |
-| `review` | `{ready, unmet, gap_tasks:[{id,agent,question}]}` | after reviewer |
+| `review` | `{ready, unmet, claim_flags, notes}` | after reviewer; consumed by Writer |
 | `sources` | `[{n,type,title,url,publisher,published_at,snippet,scores,undated}]` | before the first token |
 | `token` | `{text}` | answer streaming |
 | `verification` | `Verification` | after verify |
@@ -1929,25 +1913,26 @@ template items and ids per kind.
 - **Document researcher:** seed `hybrid_search` uses task dates and entities; `llm` item decided by
   `ResearchStep`; `FinalizeOutput` handles converted to keys; unknown handles dropped; claim with no valid
   handle dropped; `causal` allowed for document, coerced to `fact` for graph.
-- **Timeline researcher:** event claims; gaps for years with zero events; no LLM call recorded; tool error
-  becomes a gap.
+- **Timeline researcher:** archive events first; proposes date-gap windows in code; up to two rounds, each with one LLM plan call selecting
+   up to two archive/graph searches and one cited event-extraction call validating explicit event dates; no external
+   Wikidata request; tool errors and unfilled searched windows become gaps.
 - **Merge:** dedupe; strength; target selection order (`causal` first); id stability.
 - **Skeptic:** skipped when `needs_skeptic` false / near deadline; budget of 4 tool calls respected;
   `graph_entity` outside task entities ignored; non-`none_found` verdict without valid handle → `none_found`;
   only **new** sources are offered to the verdict call.
-- **Reviewer:** retryable vs non-retryable mapping; no gap task when `gap_round == 1`; `contradicts` forces
-  `hedge`; LLM failure fallback; `gap_tasks` ≤ 2.
+- **Reviewer:** receives merged research and Skeptic output; flags unsupported claims and challenge-backed hedges;
+   returns checklist gaps and review notes to Writer; never dispatches research.
 - **Writer:** numbering order, `MAX_ANSWER_SOURCES` cap, unsupported claims excluded, `sources` emitted before
   tokens, trailing 20 chars held back, `<<<SUMMARY>>>` never streamed, summary fallback, template fallback.
-- **Verify:** invalid citation numbers, uncited claim, number mismatch → unsupported, faithfulness formula,
+- **Verify:** invalid citation numbers, uncited claim, cited entity absent from cited source, number mismatch → unsupported, faithfulness formula,
   `checked == 0` → 1.0, partial claims escalate to the LLM only in real mode.
 - **Views:** subgraph includes path nodes and flags `on_path`; ≤ 40 nodes; timeline sorted ascending with
   `citations`.
 - **Persistence:** conversation title, user then assistant message order, summary update after intent,
   metadata has no `reasoning` key (recursive check), error metadata on failure.
 - **Graph wiring (with scripted nodes):** chitchat bypasses retrieval; simple path never calls planner;
-  escalation reaches planner; fan-out runs three tasks; gap round happens at most once; skeptic skipped when
-  not needed; cancel flag stops before writer.
+   escalation reaches planner; fan-out runs three tasks; reviewer passes notes to writer without research dispatch;
+   skeptic skipped when not needed; cancel flag stops before writer.
 
 ### 13.4 API tests (`test_chat_api.py`)
 
@@ -2059,8 +2044,8 @@ reviewer 1, writer 1, (verifier 0 or 1) → **8–9 calls**.
 - `wikipedia_lookup`, any web or external HTTP, Wikidata live queries.
 - Event conflict detection, rolling conversation summaries, plan reuse across turns.
 - Automatic answer rewrite after verification, report retry loops, timeline→research gap loop.
-- LangGraph checkpointer, multi-process workers, authentication, MCP endpoint (see `06` §2.7 for a later
-  phase), query modes other than `agentic`.
+- LangGraph checkpointer, multi-process workers, authentication, MCP endpoint (dropped; not in the
+  assessment brief), query modes other than `agentic`.
 - Any change to the ingestion pipeline or the database schema.
 
 ## 17. Final checklist before reporting "done"

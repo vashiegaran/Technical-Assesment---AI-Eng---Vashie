@@ -11,7 +11,7 @@ from api.agents.mocks import mock_intent, stream_words
 from api.agents.prompts import INTENT_SYSTEM, build_system
 from api.agents.types import IntentOutput
 from api.db import read_connection, write_transaction
-from api.tools.entities import link_entities
+from api.tools.entities import link_entities, resolve_entity_family
 
 
 _CAUSAL = re.compile(
@@ -71,7 +71,8 @@ def intent_node(state: dict, config: dict) -> dict:
     unresolved = []
     rewritten_hints = [entity.name for entity in link_entities(context.tool_ctx, output.standalone_question)]
     for name in list(dict.fromkeys(output.entities + hint_names + rewritten_hints)):
-        entity = next((item for item in link_entities(context.tool_ctx, name, limit=1)), None)
+        entity = (next((item for item in link_entities(context.tool_ctx, name, limit=1)), None)
+                  or resolve_entity_family(context.tool_ctx, name))
         if entity is None:
             unresolved.append(name)
         elif entity.name not in linked:

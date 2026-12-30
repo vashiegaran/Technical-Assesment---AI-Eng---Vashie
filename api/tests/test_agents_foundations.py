@@ -130,6 +130,13 @@ class EvidenceStoreTests(unittest.TestCase):
 
 
 class SchemaAndToolContextTests(unittest.TestCase):
+    def test_llm_output_schemas_carry_no_reasoning_fields(self):
+        from api.agents.types import (ClaimFlag, FinalizeOutput, IntentOutput, Plan, ResearchStep,
+                                      ReviewJudgement, SkepticPlan, SkepticVerdicts)
+        for model in (IntentOutput, Plan, ResearchStep, FinalizeOutput, SkepticPlan, SkepticVerdicts, ReviewJudgement):
+            self.assertNotIn("reasoning", model.model_json_schema()["properties"], model.__name__)
+        self.assertNotIn("note", ClaimFlag.model_json_schema()["properties"])
+        self.assertIn("review_notes", ReviewJudgement.model_json_schema()["properties"])
     def test_pydantic_types_accept_example_data(self):
         source = Source(key="c40", type="archive", chunk_id="c40", article_id="a1", title="Title", text="text")
         entity = EntityRef(id="e1", name="Nvidia", type="COMPANY")
@@ -150,7 +157,7 @@ class SchemaAndToolContextTests(unittest.TestCase):
                       source_keys=["c40"])
         finding = Finding(task_id="t1", agent="graph", claims=[claim], checklist=[], gaps=[], tool_calls=[])
         challenge = Challenge(claim_id="k1", verdict="none_found", evidence_keys=[], note="None found.", searches_run=1)
-        review = Review(ready=True, unmet=[], gap_tasks=[], claim_flags={"k1": "ok"})
+        review = Review(ready=True, unmet=[], claim_flags={"k1": "ok"})
         verification = Verification(faithfulness=1.0, invalid_citations=[], unsupported_claims=[], checked_claims=1)
         self.assertEqual(finding.claims[0].id, "k1")
         self.assertEqual(challenge.verdict, "none_found")

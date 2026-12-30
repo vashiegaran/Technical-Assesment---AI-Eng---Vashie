@@ -3,10 +3,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from api.db import read_connection
+from api.db import read_connection, write_transaction
 from api.tests.agent_fixtures import FakeModels, FakeWorker, build_fixture_db
 from api.tools.common import ToolContext
-from api.tools.entities import link_entities, resolve_entity_name
+from api.tools.entities import link_entities, resolve_entity_family, resolve_entity_name
 
 
 class LinkEntitiesTests(unittest.TestCase):
@@ -42,6 +42,18 @@ class LinkEntitiesTests(unittest.TestCase):
         result = link_entities(context, "semiconductor ecosystem", limit=2)
         self.assertEqual([(item.name, item.match, item.match_score) for item in result], [("Malaysia", "vector", 0.8)])
         self.assertEqual(worker.calls[0][2], "entity")
+
+    def test_company_prefix_resolves_to_highest_ranked_related_company(self):
+        with write_transaction(self.database_path) as connection:
+            connection.executemany(
+                "INSERT INTO entities (id,name,normalized_name,type,pagerank,community_id,aliases) VALUES (?,?,?,?,?,?,?)",
+                [("y1", "Zeta Data Centers", "zeta data centers", "COMPANY", 0.9, None, "[]"),
+                 ("y2", "Zeta Power", "zeta power", "COMPANY", 0.2, None, "[]"),
+                 ("y3", "Zeta Park", "zeta park", "PRODUCT", 1.0, None, "[]")])
+        context = ToolContext(self.database_path, FakeWorker(), {}, date(2026, 12, 28), self.models)
+        self.assertEqual(resolve_entity_family(context, "Zeta").name, "Zeta Data Centers")
+        self.assertIsNone(resolve_entity_family(context, "Missing"))
+        self.assertIsNone(resolve_entity_family(context, "ze"))
 
     def test_vector_pass_is_skipped_when_exact_matches_fill_limit(self):
         worker = FakeWorker(derived_results={"entity": [{"id": "e-my", "score": 0.99}]})

@@ -83,13 +83,15 @@ class ScriptedComplexClient:
                                        "note": "No counterevidence found in the searches run."})
             return SkepticVerdicts.model_validate({"challenges": challenges})
         if node == "agent_reviewer":
-            return ReviewJudgement(claim_flags=[ClaimFlag(claim_id=item["id"], flag="ok", note="Supported")
-                                                for item in payload.get("claims", [])])
+            return ReviewJudgement(claim_flags=[ClaimFlag(claim_id=item["id"], flag="ok")
+                                                for item in payload.get("claims", [])],
+                                   review_notes=["Distinguish reported association from causation."])
         raise AssertionError(f"Unexpected LLM node: {node}")
 
     def stream(self, *, role, system, user, node):
         self.calls.append(node)
         payload = json.loads(user)
+        self.writer_payload = payload
         claim = payload["claims"][0]
         citation = claim["cites"][0]
         text = f"**Summary** — {claim['text']} [{citation}]\n\n**Key findings**\n- {claim['text']} [{citation}]"
@@ -162,6 +164,9 @@ class GraphWiringTests(unittest.TestCase):
         self.assertIn("agent_skeptic_plan", client.calls)
         self.assertIn("agent_reviewer", client.calls)
         self.assertIn("agent_writer", client.calls)
+        self.assertEqual(client.writer_payload["review"]["notes"],
+                 ["Distinguish reported association from causation."])
+        self.assertTrue(client.writer_payload["challenges"])
         self.assertRegex(result["answer"], r"\[\d+\]")
         self.assertTrue(result["sources"])
         self.assertTrue(all(isinstance(source.n, int) for source in result["sources"]))

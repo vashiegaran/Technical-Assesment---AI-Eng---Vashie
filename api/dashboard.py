@@ -1,12 +1,79 @@
+from collections.abc import Mapping
 from pathlib import Path
 import json
+import os
 
-from api.config import DATABASE_PATH
-from api.db import read_connection
+from api.config import DATABASE_PATH, PROVIDER_KEYS, PROVIDER_MODELS
+from api.db import read_connection, write_transaction
 from api.graph.summaries import generate_entity_summaries
 
 
 ARTICLE_STATUSES = frozenset({"pending", "processing", "completed", "failed"})
+EDITABLE_SETTINGS = ("llm_provider", "llm_model", "llm_model_fast", "top_k", "graph_hops", "use_wikidata", "use_reranker")
+SETTING_RANGES = {"top_k": (1, 20), "graph_hops": (1, 3)}
+BOOLEAN_SETTINGS = ("use_wikidata", "use_reranker")
+
+
+def provider_availability(environment: Mapping[str, str] | None = None) -> dict[str, bool]:
+    environment = os.environ if environment is None else environment
+    return {provider: provider == "mock" or bool(environment.get(PROVIDER_KEYS[provider], "").strip())
+            for provider in PROVIDER_MODELS}
+
+
+def get_settings(*, database_path: Path = DATABASE_PATH, environment: Mapping[str, str] | None = None) -> dict:
+    with read_connection(database_path) as connection:
+        stored = dict(connection.execute("SELECT key, value FROM settings").fetchall())
+    return {"values": {key: stored[key] for key in EDITABLE_SETTINGS if key in stored},
+            "available_providers": provider_availability(environment)}
+
+
+def update_settings(updates: object, *, database_path: Path = DATABASE_PATH,
+                    environment: Mapping[str, str] | None = None) -> dict:
+    if not isinstance(updates, dict) or not updates:
+        raise ValueError("Settings must be a non-empty object.")
+    unknown = sorted(str(key) for key in updates if key not in EDITABLE_SETTINGS)
+    if unknown:
+        raise ValueError(f"Unknown settings: {', '.join(unknown)}.")
+    current = get_settings(database_path=database_path, environment=environment)
+    previous = current["values"]
+    cleaned: dict[str, str] = {}
+    for key, value in updates.items():
+        if key == "llm_provider":
+            if value not in PROVIDER_MODELS:
+                raise ValueError("Unknown provider.")
+            if not current["available_providers"][value]:
+                raise ValueError("Provider has no API key configured.")
+            cleaned[key] = value
+        elif key in ("llm_model", "llm_model_fast"):
+            if not isinstance(value, str) or not value.strip() or len(value) > 100:
+                raise ValueError(f"{key} must be 1 to 100 characters.")
+            cleaned[key] = value.strip()
+        elif key in SETTING_RANGES:
+            low, high = SETTING_RANGES[key]
+            try:
+                number = int(value) if not isinstance(value, bool) else None
+            except (TypeError, ValueError):
+                number = None
+            if number is None or not low <= number <= high:
+                raise ValueError(f"{key} must be an integer from {low} to {high}.")
+            cleaned[key] = str(number)
+        else:
+            text = str(value).lower() if isinstance(value, (bool, str)) else ""
+            if text not in ("true", "false"):
+                raise ValueError(f"{key} must be true or false.")
+            cleaned[key] = text
+    provider = cleaned.get("llm_provider", previous.get("llm_provider"))
+    if provider != previous.get("llm_provider"):
+        # Models belong to a provider; keep any the caller changed, otherwise reset to the new provider's defaults.
+        strong, fast = PROVIDER_MODELS[provider]
+        if cleaned.get("llm_model", previous.get("llm_model")) == previous.get("llm_model"):
+            cleaned["llm_model"] = strong
+        if cleaned.get("llm_model_fast", previous.get("llm_model_fast")) == previous.get("llm_model_fast"):
+            cleaned["llm_model_fast"] = fast
+    with write_transaction(database_path) as connection:
+        connection.executemany("INSERT INTO settings (key, value) VALUES (?, ?) "
+                               "ON CONFLICT(key) DO UPDATE SET value = excluded.value", cleaned.items())
+    return get_settings(database_path=database_path, environment=environment)
 
 
 def get_document(article_id: str, *, database_path: Path = DATABASE_PATH) -> dict | None:
@@ -38,7 +105,7 @@ def get_health(*, database_path: Path = DATABASE_PATH) -> dict:
     return {
         "status": "ok", "provider": provider["value"] if provider else None,
         "counts": counts, "queue": queue,
-        "capabilities": {"upload": True, "graph": True, "query": True, "history": True, "settings": False},
+        "capabilities": {"upload": True, "graph": True, "query": True, "history": True, "settings": True},
     }
 
 

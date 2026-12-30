@@ -1,5 +1,11 @@
 # 07 — Run, Packaging, Security, Testing, Evaluation, Delivery
 
+> **Scope note.** This file began as a build plan. The assessment brief does not mention MCP or an
+> ops-metrics endpoint, so the MCP endpoint (`/mcp`), `GET /api/metrics` and the Settings metrics
+> panel were dropped and are not built. Per-call logging (`data/logs/llm_calls.jsonl`) and
+> per-answer evaluation (`/api/evaluations`) are built. The committed-`data/` assumption below does
+> not hold yet: `data/` is gitignored. Current status: [docs README](../README.md#implementation-status).
+
 ## 1. Functional validation target
 
 ```
@@ -39,7 +45,6 @@ tracks implemented milestones. Create each module with its feature, not as an em
 │  ├─ main.py              # app factory, startup: db, models, graph, worker; routers
 │  ├─ config.py            # constants (04 §13), model defaults, price table, paths
 │  ├─ db.py
-│  ├─ mcp_server.py        # in-process MCP wrappers over shared retrieval functions
 │  ├─ schema.sql
 │  ├─ seed.py
 │  ├─ requirements.txt
@@ -59,7 +64,7 @@ tracks implemented milestones. Create each module with its feature, not as an em
 ### 2.1 Module responsibilities and debugging
 
 Keep logic in the feature that owns it. Do not introduce generic `utils.py` files,
-repository/service class hierarchies, or a second implementation behind MCP without a concrete need.
+repository/service class hierarchies, or duplicate implementations without a concrete need.
 
 | Location | Owns | Does not own |
 |---|---|---|
@@ -70,10 +75,9 @@ repository/service class hierarchies, or a second implementation behind MCP with
 | `api/routers/` | Request/response validation, status codes, calling feature entry points | Chunking, event merge, graph traversal, agent reasoning |
 | `api/ingest/` | File extraction, cleaning, quality/dedup, chunking, embedding; pipeline coordination and worker | Chat orchestration or HTTP response formatting |
 | `api/graph/` | Entity/relationship/event extraction and resolution, graph evidence, event merge, graph rebuild and communities | HTTP routing or final answer generation |
-| `api/retrieval/` | Evidence lookup, graph paths, ranking, context selection, bounded tool results | Answer generation or duplicated MCP-specific search logic |
+| `api/retrieval/` | Evidence lookup, graph paths, ranking, context selection, bounded tool results | Answer generation |
 | `api/llm/` | Provider adapters, structured output validation, retries, usage/cost/logging | Deciding the document or research workflow |
 | `api/agent/` | State, prompts, named workflow nodes, research/review, answer generation and verification | Reimplementing retrieval algorithms or provider SDK plumbing |
-| `api/mcp_server.py` | MCP transport, tool registration/validation, delegation to shared tools | Another database/index client or separate tool algorithms |
 | `api/tests/` | Focused regression tests and fixtures | Runtime business logic imported by the application |
 | `web/` | Presentation, user interaction, API calls | Backend ingestion or retrieval logic |
 
@@ -85,7 +89,7 @@ repository/service class hierarchies, or a second implementation behind MCP with
    grow `db.py` into a catch-all for ingestion, graph, retrieval, and conversation behavior.
 - API document entry points and the worker lead to the ingestion pipeline; the pipeline calls
    extraction/cleaning/chunking/embedding and graph operations. Seed reuses that pipeline.
-   Query entry points lead to agent nodes, then shared retrieval tools. MCP leads to those tools directly.
+   Query entry points lead to agent nodes, then shared retrieval tools.
 - Preserve exception context in logs with operation/stage and article or request ID; return
    bounded public errors without secrets or raw reasoning. Do not silently swallow failures.
 - Tests follow `test_<subject>.py`: `test_schema.py` for SQL invariants, then `test_db.py`,
@@ -146,7 +150,6 @@ python-multipart
 httpx
 tenacity
 langgraph
-mcp
 openai
 anthropic
 google-genai
@@ -203,7 +206,6 @@ NEXT_PUBLIC_API_URL=http://localhost:8000
 | Prompt injection | Sources wrapped as untrusted data. Instruction in every prompt. Tools only read data (nothing executes or writes based on LLM output except whitelisted tool args) |
 | Tool args | Validated by Pydantic. Unknown tool → `finish`. Numeric args clamped (hops ≤ 3, limit ≤ 60) |
 | External HTTP | Only Wikidata/Wikipedia, fixed hosts, 10 s timeout, User-Agent. No user-supplied URLs fetched |
-| MCP | Local/private in-process endpoint; preserve SDK host/origin protections; validated read-only tools, shared limits; no mutation, arbitrary SQL/URL, secrets, or reasoning exposure |
 | Errors | Stack traces only in logs. API returns the error shape |
 | Limits | Question ≤ 1000 chars. One active stream per conversation (409 otherwise) |
 | Dependencies | Pinned versions |
@@ -220,7 +222,6 @@ session (SQLite file + Qdrant path in tmp). Wikidata/Wikipedia HTTP is mocked wi
 | Retrieval | `04` §16 list |
 | Agent | `05` §21 list |
 | API | Upload → 202 → poll → completed; duplicate → 409/failed; bad type → 415; settings validation; provider without key → 400; `/api/query` contract fields present; SSE event order |
-| MCP | Protocol initialization → tool discovery → fixture-backed call; parity with direct retrieval, argument validation, result caps, no mutation tools or secret/reasoning leakage; external HTTP mocked |
 | Security | Path traversal filename stored as uuid; markdown HTML not rendered (frontend unit test optional) |
 
 `npm test` runs them.
@@ -292,8 +293,7 @@ limitations".
    + graph) with RRF, reranker, context selection, community (global) retrieval.
 5. **Agent workflow:** the graph diagram (`05` §2), node table, memory, streaming, retries, and the
    brief-step mapping (`05` §20).
-6. **API endpoints:** REST table + link to `/docs` + SSE event list; MCP `/mcp` connection example,
-   Streamable HTTP transport, and exposed tool schemas (MCP discovery, not REST OpenAPI).
+6. **API endpoints:** REST table + link to `/docs` + SSE event list.
 7. **Setup & run:** prerequisites, `npm install`, `npm run dev`, Docker, `.env`, `npm run seed`,
    `npm test`, `npm run eval`, model download note, Windows notes.
 8. **Sample queries + responses:** real outputs for the 8 demo questions (`01` §6), including the
@@ -303,8 +303,7 @@ limitations".
    issue), relative date resolution, chunk size vs the embedding limit, mock-mode design (local
    embeddings), NetworkX vs Neo4j, Louvain vs Leiden results, the DB-as-queue worker vs Inngest,
    no checkpointer vs Redis, streaming + verification trade-off, cost/latency of multi-agent.
-10. **Evaluation results:** `results.md` tables + community benchmark + an **observability** snapshot
-    from `/api/metrics` (avg/p95 latency and cost per route, avg faithfulness, escalation rate).
+10. **Evaluation results:** `results.md` tables + community benchmark.
 11. **Known limitations & trade-offs** (write honestly; include the measured numbers from §10.7–§10.8):
 
     > The system makes a deliberate **recall vs. context** trade-off. Each search keeps only the top
@@ -363,16 +362,15 @@ the dependency order below does not authorize skipping tests or implementing eve
 8. `seed.py` with a real LLM; validate and commit the dataset/indexes including events and summaries.
 9. Retrieval: entity linking, hybrid/graph/path search, RRF, rerank, MMR and context selection,
    community search, Wikipedia lookup, timeline search, bounded results and tool logging; CLI smoke (`04`).
-10. Required in-process MCP endpoint wrapping these retrieval functions; protocol/client tests
-    (`06` §2.7). Reuse the API lifecycle and shared stores, never a second server process.
+10. ~~In-process MCP endpoint~~ Dropped: not part of the assessment brief.
 11. Agent: rewrite/classify (including global route), simple path + escalation, planner with
     checklists, parallel `ResearchStep` ReAct loops, bounded review/re-dispatch, subgraph, timeline,
     report, basic verifier and save (`05`). Do not add Tier 3 retry or timeline gap-research loops.
-12. Streaming + non-streaming query endpoints; graph/timeline, conversations, settings, health and
-    metrics routers (`05` §15, `06` §2).
-13. Frontend pages including checklist progress, timelines/conflicts, Wikidata links/claim edges,
-    and the Settings metrics panel (`06` §3).
-14. Root npm scripts, setup script, Docker, MCP client connection instructions; **fresh-clone test
+12. Streaming + non-streaming query endpoints; graph/timeline, conversations, settings and health
+    routers (`05` §15, `06` §2).
+13. Frontend pages including checklist progress, timelines/conflicts and Wikidata links/claim edges
+    (`06` §3).
+14. Root npm scripts, setup script, Docker; **fresh-clone test
     in a new folder with no `.env`**, covering the combined scope.
 15. All tests green, small eval (§10.1–§10.4), community benchmark table, README and screenshots.
 
@@ -383,7 +381,7 @@ the dependency order below does not authorize skipping tests or implementing eve
 Both lists below are required for the combined build. Their labels group requirements; they
 do not impose a Tier 1-before-Tier 2 implementation order. All items remain unchecked until verified.
 
-**Tier 1 requirements (including MCP)**
+**Tier 1 requirements**
 - [ ] Fresh clone → `npm install` → `npm run dev` works on Windows and macOS/Linux with **no** keys
 - [ ] Chat streams progress + answer tokens. Mock answers show real sources, scores and paths
 - [ ] "What is AMD?" → simple path, cited answer, entity in the mini graph
@@ -396,9 +394,7 @@ do not impose a Tier 1-before-Tier 2 implementation order. All items remain unch
 - [ ] History lists conversations and reopens them
 - [ ] Settings switch provider/models/toggles. A real provider works when its key is present
 - [ ] Reasoning never leaves the server
-- [ ] `/docs` documents REST endpoints; MCP connection instructions and tool schemas are documented separately
-- [ ] An MCP client connects to `/mcp`, initializes, lists the documented read-only tools, and retrieves fixture-backed evidence with the same limits as direct calls
-- [ ] MCP shares the API's Qdrant client, lock and graph cache; mock/no-key mode works without a second process
+- [ ] `/docs` documents the REST endpoints
 - [ ] `npm test` passes
 - [ ] Eval table (vector_only vs graphrag vs agentic) in the README
 - [ ] Docker `compose up --build` works
@@ -413,5 +409,4 @@ do not impose a Tier 1-before-Tier 2 implementation order. All items remain unch
       cited as "Wikidata" when used in a path
 - [ ] Repeated stories don't fill the sources list (MMR)
 - [ ] Louvain vs Leiden table in the README
-- [ ] Every LLM/tool call appears in `data/logs/llm_calls.jsonl` with request_id; `/api/metrics` returns
-      latency, cost, faithfulness aggregates; Settings shows the metrics panel
+- [ ] Every LLM/tool call appears in `data/logs/llm_calls.jsonl` with request_id

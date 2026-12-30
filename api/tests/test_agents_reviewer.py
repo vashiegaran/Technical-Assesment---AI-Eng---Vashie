@@ -7,7 +7,7 @@ from threading import Event
 from api.agents.checklists import build_checklist
 from api.agents.context import RequestContext
 from api.agents.evidence import EvidenceStore
-from api.agents.nodes.reviewer import reviewer_node, route_after_review
+from api.agents.nodes.reviewer import reviewer_node
 from api.agents.types import Challenge, Claim, Finding, Task, ToolCallLog
 from api.llm.usage import UsageLedger
 from api.tests.agent_fixtures import FakeLLM, FakeModels
@@ -44,29 +44,119 @@ class ReviewerTests(unittest.TestCase):
                                 "gaps": []}, self.config)
         self.assertTrue(result["review"].ready)
         self.assertEqual(claim.flag, "hedge")
-        self.assertEqual(route_after_review(result), "writer")
 
-    def test_retryable_gap_creates_one_document_gap_task(self):
+    def test_reviewer_returns_notes_and_unmet_items_without_dispatching_research(self):
         task = Task(id="t1", question="Find two sources for Nvidia", kind="causal", agent="document",
                     entities=["Nvidia"], checklist=build_checklist("t1", "causal", ["Nvidia"]))
         task.checklist[2].met = False
         claim = Claim(id="k1", text="Nvidia GPU news", claim_type="fact", task_id="t1", found_by="document",
                       source_keys=["c1"])
         self.context.client = FakeLLM(json_scripts={"agent_reviewer": [{
-            "claim_flags": [{"claim_id": "k1", "flag": "ok", "note": "supported"}],
-            "gap_queries": [{"task_id": "t1", "query": "Nvidia second independent source"}],
+            "claim_flags": [{"claim_id": "k1", "flag": "ok"}],
+            "review_notes": ["State that no second source was found."],
         }]})
         result = reviewer_node({"plan": [task], "claims": [claim], "challenges": [],
                                 "merged_checklists": task.checklist, "findings": [], "gap_round": 0, "gaps": []},
                                self.config)
-        self.assertFalse(result["review"].ready)
-        gap = result["review"].gap_tasks[0]
-        self.assertEqual(gap.id, "g1")
-        self.assertEqual(gap.agent, "document")
-        self.assertEqual(gap.hints["query"], "Nvidia second independent source")
-        self.assertEqual(len(route_after_review(result)), 1)
+        self.assertTrue(result["review"].ready)
+        self.assertIn("at least 2 sources", result["review"].unmet)
+        self.assertEqual(result["review"].notes, ["State that no second source was found."])
 
-    def test_non_retryable_timeline_gap_is_reported_without_task(self):
+    def test_reviewer_reports_temporal_gap_without_dispatching_timeline(self):
+        task = Task(id="t1", question="What happened to Nvidia in 2025?", kind="temporal", agent="timeline",
+                    entities=["Nvidia"], date_from="2025-01-01", date_to="2025-12-31",
+                    checklist=build_checklist("t1", "temporal", ["Nvidia"]))
+        task.checklist[0].met = False
+        fact = Claim(id="k1", text="Nvidia is in the archive", claim_type="fact", task_id="t1",
+                     found_by="document", source_keys=["c1"])
+        self.context.client = FakeLLM(json_scripts={"agent_reviewer": [{
+            "claim_flags": [{"claim_id": "k1", "flag": "ok"}],
+            "review_notes": ["The requested dated event coverage is incomplete."],
+        }]})
+        result = reviewer_node({"plan": [task], "claims": [fact], "challenges": [],
+                                "merged_checklists": task.checklist, "findings": [], "gap_round": 0, "gaps": []},
+                               self.config)
+        self.assertTrue(result["review"].ready)
+        self.assertTrue(result["review"].notes)
+
+    def test_reviewer_reports_checklist_gaps_even_without_claims(self):
+        task = Task(id="t1", question="Timeline", kind="temporal", agent="timeline", entities=["Nvidia"],
+                    date_from="2023-01-01", date_to="2025-12-31",
+                    checklist=build_checklist("t1", "temporal", ["Nvidia"]))
+        task.checklist[0].met = False
+        result = reviewer_node({"plan": [task], "claims": [], "challenges": [],
+                                "merged_checklists": task.checklist, "findings": [], "gap_round": 0, "gaps": []},
+                               self.config)
+        self.assertTrue(result["review"].unmet)
+
+    def test_reviewer_can_note_temporal_evidence_gaps(self):
+        task = Task(id="t1", question="What happened to Nvidia in 2025?", kind="temporal", agent="timeline",
+                    entities=["Nvidia"], date_from="2025-01-01", date_to="2025-12-31",
+                    checklist=build_checklist("t1", "temporal", ["Nvidia"]))
+        fact = Claim(id="k1", text="Nvidia is in the archive", claim_type="fact", task_id="t1",
+                     found_by="document", source_keys=["c1"])
+        self.context.client = FakeLLM(json_scripts={"agent_reviewer": [{
+            "claim_flags": [{"claim_id": "k1", "flag": "ok"}],
+            "review_notes": ["Look for a dated source before asserting this event."],
+        }]})
+        result = reviewer_node({"plan": [task], "claims": [fact], "challenges": [],
+                                "merged_checklists": task.checklist, "findings": [], "gap_round": 0, "gaps": []},
+                               self.config)
+        self.assertEqual(result["review"].notes, ["Look for a dated source before asserting this event."])
+
+    def test_event_claims_are_included_in_the_llm_review(self):
+        event = Claim(id="k1", text="2024-07-30: Opening of AirTrunk JHB1", claim_type="event", task_id="t1",
+                      found_by="timeline", source_keys=["c1"])
+        self.context.client = FakeLLM(json_scripts={"agent_reviewer": [{
+            "claim_flags": [{"claim_id": "k1", "flag": "ok"}], "review_notes": []}]})
+        reviewer_node({"plan": [], "claims": [event], "challenges": [], "merged_checklists": [],
+                       "findings": [], "gaps": []}, self.config)
+        self.assertEqual(len(self.context.client.calls), 1)
+        self.assertEqual(event.flag, "ok")
+
+    def _claims_with_sources(self):
+        self.evidence.add(Source(key="c2", type="archive", chunk_id="c2", article_id="a2", title="AWS",
+                                 text="AWS will invest RM29.2 billion in a Malaysia cloud region."))
+        self.evidence.add(Source(key="c3", type="archive", chunk_id="c3", article_id="a3", title="Google",
+                                 text="Google plans a RM9.4 billion data centre in Malaysia."))
+        return [
+            Claim(id="k1", text="Nvidia facts expanded", claim_type="fact", task_id="t1", found_by="document",
+                  source_keys=["c1"]),
+            Claim(id="k2", text="AWS will invest RM29.2 billion in a Malaysia cloud region", claim_type="fact",
+                  task_id="t1", found_by="document", source_keys=["c2"]),
+            Claim(id="k3", text="Google plans a RM9.4 billion data centre in Malaysia", claim_type="fact",
+                  task_id="t1", found_by="document", source_keys=["c3"]),
+        ]
+
+    def _review(self, claims, flagged):
+        self.context.client = FakeLLM(json_scripts={"agent_reviewer": [{
+            "claim_flags": [{"claim_id": claim_id, "flag": "unsupported"} for claim_id in flagged],
+            "review_notes": []}]})
+        reviewer_node({"plan": [], "claims": claims, "challenges": [], "merged_checklists": [],
+                       "findings": [], "gaps": []}, self.config)
+        return {claim.id: claim.flag for claim in claims}
+
+    def test_rejecting_every_claim_is_overturned_when_sources_match_the_claims(self):
+        claims = self._claims_with_sources()
+        self.assertEqual(self._review(claims, ["k1", "k2", "k3"]), {"k1": "ok", "k2": "ok", "k3": "ok"})
+
+    def test_majority_rejection_still_drops_a_claim_its_source_does_not_support(self):
+        claims = self._claims_with_sources()
+        claims[0].text = "Quarterly semiconductor tariffs doubled sharply"
+        self.assertEqual(self._review(claims, ["k1", "k2", "k3"]),
+                         {"k1": "unsupported", "k2": "ok", "k3": "ok"})
+
+    def test_a_minority_of_unsupported_flags_is_left_alone(self):
+        claims = self._claims_with_sources()
+        self.assertEqual(self._review(claims, ["k3"]), {"k1": "ok", "k2": "ok", "k3": "unsupported"})
+
+    def test_claims_without_sources_stay_unsupported_even_in_a_mass_rejection(self):
+        claims = self._claims_with_sources()
+        claims[0].source_keys = []
+        self.assertEqual(self._review(claims, ["k1", "k2", "k3"]),
+                         {"k1": "unsupported", "k2": "ok", "k3": "ok"})
+
+    def test_timeline_event_gap_is_reported_for_writer(self):
         task = Task(id="t1", question="Timeline", kind="temporal", agent="timeline", entities=["Nvidia"],
                     date_from="2023-01-01", date_to="2025-12-31",
                     checklist=build_checklist("t1", "temporal", ["Nvidia"]))
@@ -75,8 +165,7 @@ class ReviewerTests(unittest.TestCase):
         result = reviewer_node({"plan": [task], "claims": [], "challenges": [], "merged_checklists": task.checklist,
                                 "findings": [], "gap_round": 0, "gaps": []}, self.config)
         self.assertTrue(result["review"].ready)
-        self.assertEqual(result["review"].gap_tasks, [])
-        self.assertEqual(result["gaps"], ["Coverage gap: what happened"])
+        self.assertEqual(result["gaps"], ["what happened"])
 
 
 if __name__ == "__main__":

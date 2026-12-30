@@ -30,7 +30,12 @@ def verify_node(state: dict, config: dict) -> dict:
     answer = state.get("answer", "")
     sources = state.get("sources", [])
     by_number = {source.n: source for source in sources if source.n is not None}
-    sentences = _claim_sentences(answer, state.get("entities", []), state.get("claims", []))[:MAX_VERIFY_CLAIMS]
+    entity_names = list(state.get("entities", []))
+    for claim in state.get("claims", []):
+        if claim.edge:
+            entity_names.extend(str(value) for value in claim.edge.values() if isinstance(value, str))
+    entity_names = list(dict.fromkeys(name for name in entity_names if name))
+    sentences = _claim_sentences(answer, entity_names, state.get("claims", []))[:MAX_VERIFY_CLAIMS]
     supported = partial = checked = 0
     invalid = []
     unsupported = []
@@ -44,6 +49,11 @@ def verify_node(state: dict, config: dict) -> dict:
             checked += 1
             continue
         cited_sources = [by_number[number] for number in numbers if number in by_number]
+        missing_entities = _missing_cited_entities(sentence, cited_sources, entity_names)
+        if missing_entities:
+            unsupported.append(f"cited source does not mention {', '.join(missing_entities)}: {sentence[:120]}")
+            checked += 1
+            continue
         verdict = _rule_verdict(sentence, cited_sources)
         checked += 1
         if verdict == "supported":
@@ -106,15 +116,32 @@ def _claim_sentences(answer: str, entities: list[str], claims: list) -> list[str
     return sorted(result, key=lambda sentence: (not any(char.isdigit() for char in sentence),))
 
 
+def has_content_match(sentence: str, sources: list) -> bool:
+    text = " ".join(source.text.casefold() for source in sources)
+    words = [word.casefold() for word in _WORD.findall(_CITATION.sub("", sentence)) if word.casefold() not in _STOP]
+    matches = sum(word in text for word in set(words))
+    return matches >= 2 or bool(words and matches == len(set(words)))
+
+
 def _rule_verdict(sentence: str, sources: list) -> str:
     text = " ".join(source.text.casefold() for source in sources)
     numbers = _NUMBER.findall(_CITATION.sub("", sentence))
     all_numbers = all(number.casefold() in text for number in numbers)
-    words = [word.casefold() for word in _WORD.findall(_CITATION.sub("", sentence)) if word.casefold() not in _STOP]
-    matches = sum(word in text for word in set(words))
-    content_match = matches >= 2 or bool(words and matches == len(set(words)))
+    content_match = has_content_match(sentence, sources)
     if all_numbers and content_match:
         return "supported"
     if content_match or all_numbers:
         return "partial"
     return "unsupported"
+
+
+def _missing_cited_entities(sentence: str, sources: list, entities: list[str]) -> list[str]:
+    plain = _CITATION.sub("", sentence).casefold()
+    source_text = " ".join(source.text.casefold() for source in sources)
+    mentioned = []
+    for entity in sorted(set(entities), key=len, reverse=True):
+        pattern = r"(?<!\w)" + re.escape(entity.casefold()).replace(r"\ ", r"\s+") + r"(?!\w)"
+        if re.search(pattern, plain):
+            mentioned.append(entity)
+    return [entity for entity in mentioned if not re.search(
+        r"(?<!\w)" + re.escape(entity.casefold()).replace(r"\ ", r"\s+") + r"(?!\w)", source_text)]

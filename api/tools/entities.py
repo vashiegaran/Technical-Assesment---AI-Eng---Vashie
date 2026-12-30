@@ -96,6 +96,19 @@ def resolve_entity_name(ctx: ToolContext, name: str) -> EntityRef | None:
     return matches[0] if matches else None
 
 
+def resolve_entity_family(ctx: ToolContext, name: str) -> EntityRef | None:
+    normalized = normalize_name(name)
+    if len(normalized) < 3:
+        return None
+    with read_connection(ctx.database_path) as connection:
+        connection.execute("BEGIN")
+        row = connection.execute(
+            "SELECT id, name, normalized_name, type, description, aliases, pagerank, community_id, wikidata_id "
+            "FROM entities WHERE type = 'COMPANY' AND normalized_name LIKE ? "
+            "ORDER BY pagerank DESC, length(normalized_name) LIMIT 1", (f"{normalized} %",)).fetchone()
+    return _to_entity_ref(row, "alias", {}) if row else None
+
+
 def _to_entity_ref(row, match: str, communities: dict, match_score: float = 1.0) -> EntityRef:
     try:
         aliases = json.loads(row["aliases"]) if row["aliases"] else []

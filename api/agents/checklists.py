@@ -23,6 +23,12 @@ class RunData:
     community_count: int = 0
     date_from: date | None = None
     date_to: date | None = None
+    source_tools: dict[str, set[str]] = field(default_factory=dict)
+    consumed_keys: set[str] = field(default_factory=set)
+    timeline_total: int = 0
+    decisions: list[dict] = field(default_factory=list)
+    followups: set[str] = field(default_factory=set)
+    actions: int = 0
 
 
 def build_checklist(task_id: str, kind: TaskKind, entities: list[str], extras=()) -> list[ChecklistItem]:
@@ -46,6 +52,8 @@ def build_checklist(task_id: str, kind: TaskKind, entities: list[str], extras=()
     elif kind == "causal":
         items = [("mechanism or link", "llm", True), ("supporting evidence", "entity_covered_any", True),
                  ("at least 2 sources", "min_sources:2", True)]
+    elif kind == "lookup":
+        items = [("relevant statements found", "llm", True), ("at least 2 sources", "min_sources:2", True)]
     else:
         items = [("main themes identified", "communities:2", True),
                  ("at least 1 archive source", "min_sources:1", True)]
