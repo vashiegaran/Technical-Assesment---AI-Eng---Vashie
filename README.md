@@ -33,6 +33,26 @@ The repository does not include the final 20–30 document seed set yet. Upload 
 6. **API:** FastAPI routes are listed at [http://localhost:8000/docs](http://localhost:8000/docs) when running.
 7. **Setup:** The Docker Compose quickstart above runs on Windows, macOS and Linux.
 8. **Sample query:** "Did Google's or AWS's investment lead to more data-centre projects being approved by MIDA?" A sample run answered that the archive reports the investments and approvals but does not establish a causal link. Generated answers can be incomplete; check their citations.
-9. **Challenges and evaluation:** More research steps reduced uncited sentences in the measured runs but increased latency and model calls; score ranges overlapped, so the results do not prove a quality improvement. See [evaluation results](docs/evaluation/12_TEST_RESULTS.md).
+9. **Challenges, learnings and design choices:**
+
+	**Challenges**
+	- **Quality versus speed:** More research and review can improve evidence coverage, but also increase LLM calls, cost and response time.
+	- **Relationship extraction consistency:** The model can produce similar labels such as `INVEST`, `INVESTS_IN` and `INVESTMENT`, which makes graph analysis less consistent.
+
+	**Learnings**
+	- **Use budgets and stop rules:** Agentic workflows need limits for time, tokens, tool calls and research steps. More research does not automatically mean a better answer, so quality must be evaluated together with cost and latency.
+	- **Keep graph signals separate:** PageRank measures the importance of individual entities, while Leiden groups densely connected entities. They answer different questions and should not be treated as the same signal.
+
+	**Reasoning versus non-reasoning models**
+	- Use reasoning for ambiguous questions, planning, comparisons, causal questions and multi-hop research where the next step depends on previous evidence.
+	- Use a fast non-reasoning model, rules or ordinary code for intent labels, simple extraction, formatting, validation and deterministic checks. This reduces cost and latency.
+	- Do not use a reasoning model when the task is a simple lookup, a fixed transformation or a check that code can perform reliably.
+
+	**Where agentic behavior is useful**
+	- Use agents when the system must choose tools, inspect results and adapt its next action, such as multi-hop research or filling an evidence gap.
+	- Do not use an agent for every request. Fixed pipelines are better for ingestion, simple questions, validation, citation numbering and final safety checks because they are predictable and testable.
+	- In this system, Research is the main tool-using agentic loop. The Reviewer is an agentic coordinator: it can delegate one bounded round of focused follow-up research, but the Research agents execute the searches.
+
+	More details and measured results are in [evaluation results](docs/evaluation/12_TEST_RESULTS.md).
 
 The app is intended for local assessment use; it has no authentication. Do not expose its ports publicly.
