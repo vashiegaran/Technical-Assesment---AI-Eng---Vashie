@@ -49,13 +49,13 @@ Where documents disagree, trust them in this order: `13_END_TO_END_FLOW.md`, `10
 | Multi-agent chat with a request-wide budget, citations and verification | Implemented |
 | Conversation memory and history | Implemented |
 | Answer evaluation metrics | Implemented |
-| Dashboard: overview, documents, entities, graph, timeline, chat, history, evaluation, settings | Implemented |
+| Dashboard: overview, documents, entities, graph, timeline, chat, history, evaluation, how it works, settings | Implemented |
 | Settings API (`GET`/`PUT /api/settings`) | Implemented |
 | Docker Compose, root `npm install` and `npm run dev` | Implemented |
 | Structural graph embeddings (Node2Vec and similar) | Not implemented. Entity text embeddings are used for entity linking only |
 | MCP endpoint, `/api/metrics` | Dropped: the assessment brief does not ask for them. The design files mention them only as dropped |
 | Replace-document endpoint | Not implemented |
-| Seed dataset of 20 to 30 documents | Not yet assembled |
+| Seed snapshot export and restore (`scripts/seed.py`) | Implemented. The snapshot of 20 to 30 documents is not yet committed |
 
 ## Glossary
 

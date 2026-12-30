@@ -5,6 +5,7 @@ An agentic GraphRAG assistant for technology-investment news: AI infrastructure,
 - **Ingest:** upload PDF, TXT, HTML, DOCX or XLSX. Text is cleaned, deduplicated, chunked and embedded; entities, weighted relationships and dated events are extracted into a graph.
 - **Ask:** simple questions take a short retrieval path. Complex questions are planned, researched in parallel by graph, document and timeline agents, challenged by a Skeptic and a Reviewer, written with citations and verified.
 - **Inspect:** force-directed graph with communities, event timeline, source citations, conversation history and per-answer evaluation scores.
+- **Understand:** the **How it works** page in the dashboard walks through the ingestion and chatbot flows step by step, with clickable diagrams.
 - **Runs with no API key.** Retrieval, graph and views are real; only text generation is mocked.
 
 ```sh
@@ -87,9 +88,9 @@ Embeddings and reranking are local, so retrieval is always real, including in mo
 
 **Sources:** public web pages and press releases saved as HTML files, mainly from the Malaysian Investment Development Authority (MIDA) news archive, plus company pages such as ASE Holdings. Examples: *Google to invest RM9.4 bln in Malaysia*, *Amazon launches AWS Asia Pacific (Malaysia) region*, *ByteDance plans RM10 bln investment in AI*, *MIDA approves 12 data centre projects worth RM90.2b*, *YTL Data Centers and Sea Break Ground...*. These are third-party pages kept for assessment use; check each publisher's terms before redistributing them.
 
-**Adding documents:** open the Documents page and upload files, or `POST /api/documents`. There is no seeding script yet; the Docker and npm flows start with an empty or existing local database. Dataset sizing and sourcing rules are in [docs/design/01_DATASET.md](docs/design/01_DATASET.md).
+**Adding documents:** open the Documents page and upload files, or `POST /api/documents`. A dataset snapshot in `seed/` (database, vector index and original files) is restored automatically by `npm install` when present and `data/` is empty, so a fresh clone starts with the graph already built and needs no API key; see the [developer guide](docs/operations/developer-guide.md#13-seed-dataset). Dataset sizing and sourcing rules are in [docs/design/01_DATASET.md](docs/design/01_DATASET.md).
 
-**Preprocessing:** text extraction per format, cleaning and quality checks, metadata extraction (title, publisher, date), exact-hash deduplication, token-based chunking (about 300 tokens), dense and sparse embedding.
+**Preprocessing:** text extraction per format, cleaning and quality checks, metadata extraction (title, publisher, date), exact-hash deduplication, token-based chunking (about 300 tokens). After chunking, article summarisation and entity/relationship/event extraction run concurrently over the same chunks; dense and sparse vector indexing follows once both succeed.
 
 ## 3. Knowledge graph structure
 
@@ -240,7 +241,7 @@ npm run dev     # API on :8000 and dashboard on :3000
 
 - **No key needed.** With an empty `.env` the app runs in mock mode. To use a provider, put `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `GEMINI_API_KEY` in `.env` before the first start, or change the provider on the Settings page afterwards. Real providers send document and question text to the provider and can incur charges.
 - **Wait for readiness.** The first start downloads models. Check `GET /api/health` for `ingestion.ready: true`.
-- **Use the app:** upload documents on the Documents page, then ask questions on Chat; explore Graph, Timeline, History, Evaluation and Settings.
+- **Use the app:** upload documents on the Documents page, then ask questions on Chat; explore Graph, Timeline, History, Evaluation and Settings. The How it works page explains each pipeline.
 - **Docker (Windows):** `powershell -ExecutionPolicy Bypass -File .\docker.ps1`, then open http://localhost:3000.
 - **Tests:** `api\.venv\Scripts\python.exe -m unittest discover -s api/tests` (offline).
 
@@ -297,7 +298,7 @@ Measured results for each agent version, with their caveats, are in [docs/evalua
 | Structural graph embeddings (Node2Vec and similar) | Not implemented. Entity text embeddings are used for entity linking |
 | MCP endpoint, `/api/metrics` | Dropped (not in the assessment brief) |
 | Replace-document endpoint | Not implemented |
-| Seed dataset of 20 to 30 documents | Not yet assembled; upload documents to build one |
+| Seed snapshot export and restore (`scripts/seed.py`) | Implemented. The snapshot itself is not committed yet; it needs the final documents |
 | Authentication | None. Local use only; do not expose ports publicly |
 
 Answers are generated text and can be incomplete or wrong; check the cited sources. Documents sent to a real provider leave your machine.

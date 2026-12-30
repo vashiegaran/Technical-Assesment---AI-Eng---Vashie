@@ -50,3 +50,5 @@ if (spawnSync(venvPython, ['-m', 'pip', '--version'], { stdio: 'ignore' }).statu
   run(venvPython, ['-m', 'ensurepip', '--upgrade']);
 }
 if (run(venvPython, ['-m', 'pip', 'install', '-r', 'api/requirements.txt']).status !== 0) fail('API dependency install failed.');
+
+if (run(venvPython, ['scripts/seed.py', 'restore', '--if-empty']).status !== 0) fail('Seed restore failed.');

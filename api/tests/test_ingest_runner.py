@@ -136,13 +136,44 @@ class IngestionRunnerTests(unittest.TestCase):
                 self.ingest("first")
         row = self.row("first")
         self.assertEqual(row["status"], "failed")
-        self.assertEqual(row["ingestion_stage"], "chunking")
+        self.assertEqual(row["ingestion_stage"], "extracting")
         self.assertIn("Article summarization", row["error"])
         self.assertNotIn("private summary detail", row["error"])
         self.assertIsNone(row["summary"])
         self.assertNotIn("first", self.index.points)
         with read_connection(self.database_path) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM chunks").fetchone()[0], 0)
+
+    def test_summary_and_extraction_run_concurrently(self):
+        self.add_article("first")
+        rendezvous = threading.Barrier(2, timeout=5)
+        threads = set()
+        summary_ledgers = []
+
+        def summarize(**kwargs):
+            threads.add(threading.get_ident())
+            ledger = current_ledger()
+            summary_ledgers.append((ledger.task_id, ledger.step))
+            rendezvous.wait()
+            return "Summary"
+
+        first_chunk = True
+
+        def extract(*args, **kwargs):
+            nonlocal first_chunk
+            threads.add(threading.get_ident())
+            if first_chunk:
+                first_chunk = False
+                rendezvous.wait()
+            return ChunkExtraction()
+
+        with patch("api.ingest.runner.summarize_article", side_effect=summarize), \
+                patch("api.ingest.runner.extract_graph", side_effect=extract):
+            outcome = self.ingest("first")
+        self.assertEqual(outcome.status, "completed")
+        self.assertEqual(self.row("first")["summary"], "Summary")
+        self.assertEqual(len(threads), 2)
+        self.assertEqual(summary_ledgers, [("first", None)])
 
     def test_extraction_has_document_and_chunk_logging_context(self):
         self.add_article("first")

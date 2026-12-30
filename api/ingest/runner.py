@@ -5,7 +5,9 @@ coordinate other processes or arbitrary lifecycle mutations, and SQLite and the 
 cannot commit atomically. A crash can leave processing rows and orphaned vectors.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+import contextvars
 from dataclasses import dataclass
 from pathlib import Path
 import json
@@ -202,21 +204,29 @@ def ingest_article(article_id, *, database_path: Path, index, client) -> Ingesti
             chunks = chunk_text(document.clean_text)
             if not chunks:
                 raise ValueError("No chunks produced.")
-            stage = "Article summarization"
-            with usage_scope(UsageLedger(task_id=article_id)):
-                summary = summarize_article(title=expected["title"], chunks=chunks, client=client)
             with read_connection(database_path) as connection:
                 _fence(connection, expected)
                 published_at = connection.execute("SELECT published_at FROM articles WHERE id = ?", (article_id,)).fetchone()[0]
             stage = "Entity and relationship extraction"
             expected = _checkpoint(database_path, expected, "extracting")
             known_entities = _gazetteer(database_path) if client.is_mock else ()
-            extracted = []
-            for chunk in chunks:
-                with usage_scope(UsageLedger(task_id=article_id, step=chunk.position)):
-                    result = extract_graph(chunk.text, title=expected["title"],
-                                           published_at=published_at, client=client, known_entities=known_entities)
-                extracted.append((str(uuid4()), chunk, result))
+            title = expected["title"]
+
+            def summarize():
+                with usage_scope(UsageLedger(task_id=article_id)):
+                    return summarize_article(title=title, chunks=chunks, client=client)
+
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="article-summary") as pool:
+                summary_context = contextvars.copy_context()
+                summary_future = pool.submit(summary_context.run, summarize)
+                extracted = []
+                for chunk in chunks:
+                    with usage_scope(UsageLedger(task_id=article_id, step=chunk.position)):
+                        result = extract_graph(chunk.text, title=title,
+                                               published_at=published_at, client=client, known_entities=known_entities)
+                    extracted.append((str(uuid4()), chunk, result))
+                stage = "Article summarization"
+                summary = summary_future.result()
             with read_connection(database_path) as connection:
                 _fence(connection, expected)
             stage = "Vector indexing"

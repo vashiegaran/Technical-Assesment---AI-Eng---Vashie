@@ -17,7 +17,8 @@ npm run dev
 
 1. copies `.env.example` to `.env` if `.env` does not exist;
 2. installs the web dependencies (`npm install --prefix web`);
-3. creates `api/.venv` and installs [api/requirements.txt](../../api/requirements.txt). The first run downloads several hundred MB.
+3. creates `api/.venv` and installs [api/requirements.txt](../../api/requirements.txt). The first run downloads several hundred MB;
+4. restores the committed dataset snapshot from `seed/` if one exists and `data/app.db` does not (section 13).
 
 `npm run dev` runs [scripts/dev.mjs](../../scripts/dev.mjs), which starts the API on port 8000 and the dashboard on port 3000. Ctrl+C stops both. Set `FRONTEND_PORT=3100` to use port 3100; the API only accepts browser origins on ports 3000 and 3100.
 
@@ -102,7 +103,7 @@ The API has no authentication and is meant for a trusted local machine. CORS and
 
 ## 5. Dashboard and uploads
 
-Views: overview, documents, entities, force-directed graph, timeline, chat, history, evaluation and settings.
+Views: overview, documents, entities, force-directed graph, timeline, chat, history, evaluation, how it works and settings. The how-it-works view is static content in `web/app/views/flow-data.js`, rendered by `how-it-works.jsx`; update the data file when a pipeline stage changes (`web/tests/how-it-works.test.cjs` checks it for consistency and that every referenced source file exists). Open `/how-it-works?flow=chat` to link straight to the chatbot flow.
 
 Uploads accept PDF, TXT, HTML, DOCX and XLSX up to 10 MiB and create `pending` articles that the worker processes one at a time. Word paragraphs and tables and visible spreadsheet sheets are extracted as text; spreadsheet formulas appear as formulas, not values; hidden sheets are skipped. Legacy DOC and XLS are not supported. There is no OCR for image-only PDFs.
 
@@ -129,7 +130,7 @@ Both operations return 404 for an unknown id, 409 for a conflicting operation an
 
 ## 8. Ingestion details and limits
 
-The worker claims `pending` rows, prepares text and reserves the cleaned-text hash (duplicates and invalid documents become `failed`), chunks it, summarises and extracts graph data with the configured client, upserts vectors, and commits chunks, summary, graph evidence and `completed` to SQLite. A graph metrics rebuild follows each completed article; Leiden communities are also rebuilt at worker start and after deletion.
+The worker claims `pending` rows, prepares text and reserves the cleaned-text hash (duplicates and invalid documents become `failed`), then chunks it. **Article summarisation and per-chunk graph extraction run concurrently** because both read the same chunks and neither depends on the other's output. The worker waits for both to succeed before it upserts vectors and commits chunks, summary, graph evidence and `completed` to SQLite. A failure in either branch fails the article and triggers vector cleanup. A graph metrics rebuild follows each completed article; Leiden communities are also rebuilt at worker start and after deletion.
 
 - Mock mode matches only known entity names and aliases plus a small built-in list. Same-sentence matches become low-confidence `RELATED_TO` co-occurrence edges (0.4), not verified relationships. It extracts no events.
 - With a real model, events need a supported date and resolved participants. Date parsing handles ISO and English dates and a few relative expressions anchored to the publication date. Events merge only for explicit dates with the same precision, normalised wording and the same participants, so reports of one event can remain separate.
@@ -182,6 +183,22 @@ api/
   llm/                             Provider clients, mock, usage and call log
   tests/                           Offline unit and integration tests
 web/                               Next.js dashboard
-scripts/                           setup.mjs, dev.mjs, agent_eval.py
+scripts/                           setup.mjs, dev.mjs, seed.py, agent_eval.py
 docs/                              This documentation
 ```
+
+## 13. Seed dataset
+
+`data/` is gitignored, so a fresh clone would start empty (and in mock mode an empty database gives an empty graph). The snapshot in `seed/` fixes that: after ingesting your documents, export them once and commit the result.
+
+```powershell
+# 1. stop the API, then:
+& '.\api\.venv\Scripts\python.exe' scripts/seed.py export
+# 2. commit seed/
+```
+
+Export copies the database, the vector index and the uploaded originals into `seed/`. It refuses to run while the API is up, and refuses if any article is not `completed` (retry or delete failed ones first). It leaves out chat history and the `settings` table, so a fresh clone picks its provider from its own `.env` (mock with no key), and it makes upload paths relative.
+
+`npm install` runs `scripts/seed.py restore --if-empty`, which copies the snapshot into `data/` and rewrites upload paths, but only when `data/app.db` does not exist. To restore by hand, move your `data/` folder aside and run `python scripts/seed.py restore`.
+
+The snapshot holds vectors made with the embedding models in [api/requirements.txt](../../api/requirements.txt) (`bge-small`, `bm25`). Re-export after changing models or the schema version. Not wired into Docker yet: the API image does not copy `seed/`.

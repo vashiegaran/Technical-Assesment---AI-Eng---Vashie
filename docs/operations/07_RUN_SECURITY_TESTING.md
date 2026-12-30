@@ -3,8 +3,9 @@
 > **Scope note.** This file began as a build plan. The assessment brief does not mention MCP or an
 > ops-metrics endpoint, so the MCP endpoint (`/mcp`), `GET /api/metrics` and the Settings metrics
 > panel were dropped and are not built. Per-call logging (`data/logs/llm_calls.jsonl`) and
-> per-answer evaluation (`/api/evaluations`) are built. The committed-`data/` assumption below does
-> not hold yet: `data/` is gitignored. Current status: [docs README](../README.md#implementation-status).
+> per-answer evaluation (`/api/evaluations`) are built. Seeding is done by `scripts/seed.py` (snapshot of
+> database, index and uploads in `seed/`), not by the `seed.py`/`npm run seed` described below, and
+> `data/` itself is gitignored. Current status: [docs README](../README.md#implementation-status).
 
 ## 1. Functional validation target
 

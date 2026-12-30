@@ -7,9 +7,10 @@
 > setup, current limitations, security, and recovery guidance.
 
 **Implemented now:** the API starts one in-process worker, which serially claims
-pending uploads and runs preparation, cleaned-text deduplication, chunking, local
-dense and sparse chunk indexing, per-chunk graph extraction and SQLite graph
-persistence. It rebuilds PageRank and Leiden communities after each completed
+pending uploads and runs preparation, cleaned-text deduplication and chunking. After
+chunking, article summarisation and per-chunk graph extraction run concurrently over
+the same chunks; local dense and sparse indexing and SQLite graph persistence wait
+for both to succeed. It rebuilds PageRank and Leiden communities after each completed
 article, on startup, and during deletion. Health exposes worker state and queue counts. Local mock
 extraction recognizes stored names and aliases and a small built-in list; it emits
 co-occurrence edges, not established relationships, and no events.
